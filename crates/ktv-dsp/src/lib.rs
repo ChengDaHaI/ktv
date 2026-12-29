@@ -20,8 +20,12 @@ pub mod howl;
 pub mod params;
 pub mod reverb;
 pub mod shifter;
+pub mod spectrum;
 pub mod tune;
 pub mod util;
 
 pub use engine::{Engine, Meters};
-pub use params::{EQ_BANDS, Listening, MIC_COUNT, MicParams, Params, Setup, Sound, presets};
+pub use params::{
+    EQ_BANDS, EQ_MAIN, EqBand, Listening, MIC_COUNT, MicParams, Params, Setup, Sound, VoiceEq, main_bands, presets,
+};
+pub use spectrum::{Scope, Spectrum};

@@ -1,7 +1,7 @@
 mod common;
 use common::*;
 use ktv_dsp::reverb::Reverb;
-use ktv_dsp::{EQ_BANDS, Engine, Params, presets};
+use ktv_dsp::{EQ_BANDS, Engine, Params, Scope, Spectrum, main_bands, presets, spectrum};
 
 fn tail(x: &[f32], secs: f32) -> &[f32] {
     &x[x.len() - (secs * SR) as usize..]
@@ -18,17 +18,66 @@ fn neutral_settings_leave_the_voice_alone() {
 
 #[test]
 fn eq_bands_hit_their_gain() {
-    for band in 0..EQ_BANDS.len() {
+    for band in 0..EQ_BANDS {
         let mut p = neutral();
-        p.sound.eq_db[band] = 6.0;
+        p.sound.eq[band].db = 6.0;
         // Shelves only reach full gain beyond their corner.
-        let hz = [40.0, 250.0, 1000.0, 3500.0, 18_000.0][band];
+        let hz = [40.0, 250.0, 500.0, 1000.0, 2000.0, 3500.0, 6000.0, 18_000.0][band];
         let x = sine(hz, 0.1, 1.0);
         let flat = rms_db(tail(&run(&mut Engine::new(SR, neutral()), &x).0, 0.5));
         let boosted = rms_db(tail(&run(&mut Engine::new(SR, p), &x).0, 0.5));
         let gain = boosted - flat;
         assert!((gain - 6.0).abs() < 0.8, "band {band}: {gain} dB");
     }
+}
+
+#[test]
+fn a_bell_goes_where_it_is_put_and_keeps_its_width() {
+    let gain = |octaves: f32, hz: f32| {
+        let mut p = neutral();
+        (p.sound.eq[2].hz, p.sound.eq[2].db, p.sound.eq[2].octaves) = (3000.0, -12.0, octaves);
+        let bands = Engine::eq_coefs(SR, &p.sound.eq);
+        let heard = rms_db(tail(&run(&mut Engine::new(SR, p), &sine(hz, 0.1, 1.0)).0, 0.5));
+        let flat = rms_db(tail(&run(&mut Engine::new(SR, neutral()), &sine(hz, 0.1, 1.0)).0, 0.5));
+        let drawn: f32 = bands.iter().map(|b| b.response_db(SR, hz)).sum();
+        assert!((heard - flat - drawn).abs() < 0.2, "{hz} Hz: {} dB, but the graph says {drawn}", heard - flat);
+        heard - flat
+    };
+    for octaves in [0.3, 1.5] {
+        let depth = gain(octaves, 3000.0);
+        assert!((depth + 12.0).abs() < 0.3, "{octaves} octaves: {depth} dB in the middle");
+    }
+    let (narrow, wide) = (gain(0.3, 2000.0), gain(1.5, 2000.0));
+    assert!(narrow > -1.0 && wide < -7.0, "at 2 kHz: narrow {narrow} dB, wide {wide} dB");
+}
+
+#[test]
+fn the_spectrum_shows_the_voice_after_the_eq() {
+    let near = |levels: &[f32], hz: f32| {
+        let gap = |i: &usize| (spectrum::point_hz(*i as f32) - hz).abs();
+        levels[(0..levels.len()).min_by(|a, b| gap(a).total_cmp(&gap(b))).unwrap()]
+    };
+    let (scope, mut p) = (Scope::default(), neutral());
+    p.sound.eq[3].db = 6.0;
+    let mut engine = Engine::new(SR, p);
+    engine.show_on(scope.clone());
+    let mut spectrum = Spectrum::new(SR);
+    let mut watch = |engine: &mut Engine, x: &[f32]| {
+        for block in x.chunks(800) {
+            run(engine, block);
+            spectrum.update(&scope, 800.0 / SR);
+        }
+        *spectrum.levels()
+    };
+    // -20 dB in, plus the 6 dB boost.
+    let levels = watch(&mut engine, &sine(1000.0, 0.1, 1.0));
+    let tone = near(&levels, 1000.0);
+    assert!((tone + 14.0).abs() < 1.5, "1 kHz shows as {tone} dB");
+    for hz in [100.0, 500.0, 2000.0, 8000.0] {
+        assert!(near(&levels, hz) < -80.0, "{hz} Hz shows as {} dB", near(&levels, hz));
+    }
+    let quiet = watch(&mut engine, &vec![0.0; 2 * SR as usize]);
+    assert!(quiet.iter().all(|db| *db < -110.0), "silence still shows");
 }
 
 #[test]
@@ -160,7 +209,10 @@ fn turning_a_control_does_not_click() {
     let mut p = neutral();
     p.setup.master_db = -12.0;
     p.setup.shift_hz = 3.0;
-    p.sound.eq_db = [6.0, -6.0, 6.0, -6.0, 6.0];
+    p.sound.eq = main_bands([6.0, -6.0, 6.0, -6.0, 6.0]);
+    // Moving a band sideways or reshaping it must be as smooth as turning it up.
+    p.sound.eq[1].hz = 600.0;
+    p.sound.eq[3].octaves = 0.3;
     p.sound.low_cut_hz = 150.0;
     engine.set_params(p);
     let (l, _) = run(&mut engine, &x);

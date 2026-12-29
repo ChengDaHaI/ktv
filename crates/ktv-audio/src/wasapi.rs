@@ -5,7 +5,6 @@
 
 use crate::cushion::{Cushion, stretch};
 use crate::{Config, Device, Devices, Shared, Stream};
-use ktv_dsp::Engine;
 use std::sync::atomic::Ordering::Relaxed;
 use wasapi::{
     AudioClient, AudioClientProperties, DeviceEnumerator, Direction, SampleType, StreamMode, StreamOption, TimingMode,
@@ -126,8 +125,7 @@ fn stream(input: &Open, output: &Open, shared: &Shared, announce: impl FnOnce(St
     // Windows insists on this event too, although only the mic one is waited for.
     let _speaker_ready = output.client.set_get_eventhandle()?;
 
-    let params = shared.params.lock().map(|p| *p).unwrap_or_default();
-    let mut engine = Engine::new(rate as f32, params);
+    let mut engine = shared.engine(rate as f32);
     let mut cushion = Cushion::new(period, capacity, rate as usize);
     // Everything the loop touches is allocated here, since allocating can stall.
     let longest = max_block + capacity;

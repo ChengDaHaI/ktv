@@ -26,7 +26,7 @@ mod backend {
     }
 }
 
-use ktv_dsp::{Engine, Meters, Params};
+use ktv_dsp::{Engine, Meters, Params, Scope};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
@@ -87,6 +87,7 @@ struct Shared {
     params: Mutex<Params>,
     params_changed: AtomicBool,
     meters: Mutex<Meters>,
+    scope: Scope,
     silent: AtomicBool,
     stop: AtomicBool,
     buffered_ms: AtomicU32,
@@ -96,6 +97,13 @@ struct Shared {
 }
 
 impl Shared {
+    fn engine(&self, sample_rate: f32) -> Engine {
+        let params = self.params.lock().map(|p| *p).unwrap_or_default();
+        let mut engine = Engine::new(sample_rate, params);
+        engine.show_on(self.scope.clone());
+        engine
+    }
+
     /// Runs the engine on one block and publishes meters. Called on the audio thread.
     fn process(&self, engine: &mut Engine, input: &[f32], channels: usize, output: &mut [f32], sample_rate: f32) {
         let start = Instant::now();
@@ -137,6 +145,7 @@ impl Session {
             params: Mutex::new(params),
             params_changed: AtomicBool::new(true),
             meters: Mutex::default(),
+            scope: Scope::default(),
             silent: AtomicBool::new(silent),
             stop: AtomicBool::new(false),
             buffered_ms: AtomicU32::new(0),
@@ -186,6 +195,11 @@ impl Session {
             glitches: self.shared.glitches.load(Relaxed),
             load: f32::from_bits(self.shared.load.load(Relaxed)),
         }
+    }
+
+    /// The voice after the EQ, for drawing.
+    pub fn scope(&self) -> &Scope {
+        &self.shared.scope
     }
 
     /// Why the stream ended, if it ended by itself. For example, the device was unplugged.

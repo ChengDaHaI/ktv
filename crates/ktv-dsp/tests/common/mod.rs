@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use ktv_dsp::{Engine, Listening, Params, Sound, presets};
+use ktv_dsp::{Engine, Listening, Params, Sound, main_bands, presets};
 use std::f32::consts::TAU;
 
 pub const SR: f32 = 48_000.0;
@@ -79,7 +79,7 @@ pub fn neutral() -> Params {
         low_cut_hz: 20.0,
         gate: false,
         compress: 0.0,
-        eq_db: [0.0; 5],
+        eq: main_bands([0.0; 5]),
         voice: 1.0,
         echo: 0.0,
         reverb: 0.0,

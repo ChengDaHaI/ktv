@@ -1,10 +1,48 @@
 //! Everything the user can adjust, and the built-in presets.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub const MIC_COUNT: usize = 2;
-/// Centre frequencies of the voice EQ, in hertz. The outer two are shelves.
-pub const EQ_BANDS: [f32; 5] = [100.0, 250.0, 1000.0, 3500.0, 10_000.0];
+/// Bands of the voice EQ. The outer two are shelves, which move everything
+/// below or above them. The others are bells.
+pub const EQ_BANDS: usize = 8;
+/// The bands that the presets use. The rest start out flat.
+pub const EQ_MAIN: [usize; 5] = [0, 1, 3, 5, 7];
+const EQ_START_HZ: [f32; EQ_BANDS] = [100.0, 250.0, 500.0, 1000.0, 2000.0, 3500.0, 6000.0, 10_000.0];
+const EQ_START_OCTAVES: f32 = 1.5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EqBand {
+    pub hz: f32,
+    pub db: f32,
+    /// How wide the bell is. Shelves ignore it.
+    pub octaves: f32,
+}
+
+pub type VoiceEq = [EqBand; EQ_BANDS];
+
+/// An EQ with gains for the main bands only.
+pub fn main_bands(db: [f32; EQ_MAIN.len()]) -> VoiceEq {
+    let mut eq = EQ_START_HZ.map(|hz| EqBand { hz, db: 0.0, octaves: EQ_START_OCTAVES });
+    for (band, db) in EQ_MAIN.into_iter().zip(db) {
+        eq[band].db = db;
+    }
+    eq
+}
+
+/// Version 0.1.0 saved only the gains of the main bands.
+fn read_eq<'de, D: Deserializer<'de>>(from: D) -> Result<VoiceEq, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Saved {
+        Bands(VoiceEq),
+        Gains([f32; EQ_MAIN.len()]),
+    }
+    Ok(match Saved::deserialize(from)? {
+        Saved::Bands(eq) => eq,
+        Saved::Gains(db) => main_bands(db),
+    })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Listening {
@@ -67,7 +105,8 @@ pub struct Sound {
     pub tune: f32,
     /// 0 to 1.
     pub compress: f32,
-    pub eq_db: [f32; EQ_BANDS.len()],
+    #[serde(alias = "eq_db", deserialize_with = "read_eq")]
+    pub eq: VoiceEq,
     /// Levels run from 0 to 1.
     pub voice: f32,
     pub echo: f32,
@@ -105,7 +144,7 @@ pub fn presets() -> [(&'static str, Sound); 8] {
         gate_db: -50.0,
         tune: 0.0,
         compress: 0.45,
-        eq_db: [0.0, -2.0, 0.0, 2.0, 2.0],
+        eq: main_bands([0.0, -2.0, 0.0, 2.0, 2.0]),
         voice: 1.0,
         echo: 0.45,
         echo_time_ms: 210.0,
@@ -122,7 +161,7 @@ pub fn presets() -> [(&'static str, Sound); 8] {
             "Ballad",
             Sound {
                 compress: 0.5,
-                eq_db: [0.0, -2.5, -1.0, 2.0, 3.5],
+                eq: main_bands([0.0, -2.5, -1.0, 2.0, 3.5]),
                 echo: 0.4,
                 echo_time_ms: 340.0,
                 echo_repeat: 0.35,
@@ -138,7 +177,7 @@ pub fn presets() -> [(&'static str, Sound); 8] {
             Sound {
                 low_cut_hz: 120.0,
                 compress: 0.6,
-                eq_db: [-1.0, -3.0, 0.0, 3.0, 4.0],
+                eq: main_bands([-1.0, -3.0, 0.0, 3.0, 4.0]),
                 echo: 0.32,
                 echo_time_ms: 160.0,
                 echo_repeat: 0.25,
@@ -155,7 +194,7 @@ pub fn presets() -> [(&'static str, Sound); 8] {
             Sound {
                 low_cut_hz: 120.0,
                 compress: 0.75,
-                eq_db: [0.0, 0.0, 1.5, 4.0, 1.0],
+                eq: main_bands([0.0, 0.0, 1.5, 4.0, 1.0]),
                 echo: 0.42,
                 echo_time_ms: 110.0,
                 echo_repeat: 0.15,
@@ -185,7 +224,7 @@ pub fn presets() -> [(&'static str, Sound); 8] {
                 low_cut_hz: 120.0,
                 tune: 1.0,
                 compress: 0.65,
-                eq_db: [-1.0, -3.0, 0.0, 3.0, 4.0],
+                eq: main_bands([-1.0, -3.0, 0.0, 3.0, 4.0]),
                 echo: 0.35,
                 echo_time_ms: 250.0,
                 echo_repeat: 0.3,
@@ -201,7 +240,7 @@ pub fn presets() -> [(&'static str, Sound); 8] {
             Sound {
                 low_cut_hz: 130.0,
                 compress: 0.6,
-                eq_db: [-2.0, -2.0, 0.0, 3.0, 1.0],
+                eq: main_bands([-2.0, -2.0, 0.0, 3.0, 1.0]),
                 echo: 0.0,
                 reverb: 0.15,
                 reverb_time_s: 0.6,
@@ -213,7 +252,7 @@ pub fn presets() -> [(&'static str, Sound); 8] {
             "Natural",
             Sound {
                 compress: 0.25,
-                eq_db: [0.0; EQ_BANDS.len()],
+                eq: main_bands([0.0; 5]),
                 echo: 0.0,
                 reverb: 0.3,
                 reverb_time_s: 1.0,

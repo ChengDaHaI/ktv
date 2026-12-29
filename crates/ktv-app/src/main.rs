@@ -1,6 +1,7 @@
 // Release builds open without a console window behind them.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod live;
 mod settings;
 mod theme;
 mod view;
@@ -8,25 +9,30 @@ mod widgets;
 
 use eframe::egui;
 use ktv_audio::{Config, Session};
+use ktv_dsp::Spectrum;
 use settings::Settings;
 use std::time::{Duration, Instant};
 use view::{Action, View};
 
 const FRAME: Duration = Duration::from_millis(33);
+/// While the spectrum and its sparkles move.
+const SMOOTH_FRAME: Duration = Duration::from_millis(16);
 const SAVE_AFTER: Duration = Duration::from_secs(1);
 
 struct App {
     view: View,
     session: Option<Session>,
+    spectrum: Option<Spectrum>,
     sent: ktv_dsp::Params,
     saved: Settings,
     changed_at: Instant,
     last_frame: Instant,
+    /// Pictures drawn, up to the one that repeats the title bar color.
+    drawn: u8,
 }
 
 impl App {
-    fn new(ctx: &egui::Context) -> Self {
-        let settings = Settings::load();
+    fn new(ctx: &egui::Context, settings: Settings) -> Self {
         theme::apply(ctx, settings.theme);
         let mut view = View::new(settings.clone(), Default::default());
         match ktv_audio::devices() {
@@ -38,8 +44,31 @@ impl App {
             saved: settings,
             view,
             session: None,
+            spectrum: None,
             changed_at: Instant::now(),
             last_frame: Instant::now(),
+            drawn: 0,
+        }
+    }
+
+    /// Windows does not repaint a title bar whose color was set before the window showed.
+    /// It does for a later change, so this switches to the other color and back.
+    fn repeat_title_bar_color(&mut self, ctx: &egui::Context) {
+        const AWAY: u8 = 3;
+        const BACK: u8 = 8;
+        let dark = ctx.global_style().visuals.dark_mode;
+        if self.drawn == 0 && ctx.system_theme().is_some_and(|system| dark == (system == egui::Theme::Dark)) {
+            // The window opened in the right color.
+            self.drawn = BACK;
+        }
+        if self.drawn < BACK {
+            self.drawn += 1;
+            ctx.request_repaint();
+            if self.drawn == AWAY || self.drawn == BACK {
+                let dark = dark == (self.drawn == BACK);
+                let theme = if dark { egui::SystemTheme::Dark } else { egui::SystemTheme::Light };
+                ctx.send_viewport_cmd(egui::ViewportCommand::SetTheme(theme));
+            }
         }
     }
 
@@ -51,6 +80,7 @@ impl App {
                 self.sent = settings.params;
                 self.view.stream = Some(session.stream.clone());
                 self.view.error = None;
+                self.spectrum = Some(Spectrum::new(session.stream.sample_rate as f32));
                 self.session = Some(session);
             }
             Err(e) => self.view.error = Some(e),
@@ -59,6 +89,8 @@ impl App {
 
     fn stop(&mut self) {
         self.session = None;
+        self.spectrum = None;
+        self.view.voice.clear();
         self.view.stream = None;
         self.view.update_status(Default::default(), f32::INFINITY);
     }
@@ -93,6 +125,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let dt = self.last_frame.elapsed().as_secs_f32();
         self.last_frame = Instant::now();
+        self.repeat_title_bar_color(ui.ctx());
         if let Some(session) = &self.session {
             let status = session.status();
             if let Some(reason) = session.failure() {
@@ -100,8 +133,12 @@ impl eframe::App for App {
                 self.view.error = Some(reason);
             } else {
                 self.view.update_status(status, dt);
+                if let Some(spectrum) = &mut self.spectrum {
+                    spectrum.update(session.scope(), dt);
+                    self.view.voice.update(spectrum.levels(), dt);
+                }
             }
-            ui.ctx().request_repaint_after(FRAME);
+            ui.ctx().request_repaint_after(if self.view.voice.is_lively() { SMOOTH_FRAME } else { FRAME });
         }
 
         let before = self.view.settings.clone();
@@ -139,10 +176,11 @@ impl Drop for App {
 }
 
 fn main() -> eframe::Result {
+    let settings = Settings::load();
     let viewport = egui::ViewportBuilder::default()
         .with_title("KTV")
-        .with_inner_size(view::WINDOW)
+        .with_inner_size(view::window(settings.advanced))
         .with_min_inner_size([720.0, 480.0]);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("KTV", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx)))))
+    eframe::run_native("KTV", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, settings)))))
 }

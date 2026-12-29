@@ -28,6 +28,8 @@ else, and KTV adds your voice on top with live echo, reverb and auto-tune.
 - 🔇 **Fights the screech.** Singing through speakers? The feedback guard listens
   for howling and cuts it.
 - ⚡ **Quick.** About 17 ms of buffering, so your voice keeps up with you.
+- ✨ **See your voice.** A live spectrum sparkles behind the equalizer, so you can
+  shape your sound by eye while you sing.
 - 🌗 **Dark or light.** Pick the theme that suits the room.
 - 📦 **One file.** Nothing to install, and no account. Your voice is never
   recorded and never leaves your PC.
@@ -46,6 +48,26 @@ else, and KTV adds your voice on top with live echo, reverb and auto-tune.
 | **Natural** | Just you, in a nicer room |
 
 Every sound is a starting point. Drag any knob to make it yours.
+
+## Shape it yourself
+
+Press **Advanced** for a big equalizer with eight bands.
+
+<picture>
+<source media="(prefers-color-scheme: light)" srcset="docs/advanced-light.png">
+<img src="docs/advanced.png" alt="The advanced mode, with a live voice spectrum and sparkles behind eight equalizer bands" width="900">
+</picture>
+
+- **Drag a number** up for more, down for less, or sideways to another pitch.
+  Hold Shift for fine steps, and double-click to flatten it.
+- **Scroll on it** to make it narrower or wider. The knobs below set the same
+  things exactly.
+- **Something sounds harsh?** Sing the note, point at the peak to read its pitch,
+  and pull a narrow band down on it.
+- **Voice sounds muddy?** Try a gentle dip somewhere between 200 and 500 Hz.
+
+The purple shape is your voice after the equalizer, so you see each change as you
+make it.
 
 ## Start singing
 
@@ -90,7 +112,7 @@ flowchart LR
 | | Measured | How |
 | --- | --- | --- |
 | Buffering | 17 ms | One USB interface at 48 kHz. The converters add a little more. |
-| Processor time | Under 3% of what's available | Two mics with every effect on, on one desktop PC |
+| Processor time | About 3% of what's available | Two mics with every effect on, on one desktop PC |
 | Tuning | Within 0.1 cents of the note | Steady computer-made vowels |
 | Feedback guard | 6 to 8 dB more volume before howling | Three simulated rooms |
 
@@ -139,7 +161,8 @@ machines.
 - **It can't change the song's key.** The music never passes through KTV.
 - **Use one interface for the mic and the speakers.** With two separate devices,
   KTV corrects for their clocks drifting apart, but that has only been simulated.
-- **ARM is new.** It builds, but nobody has run it on an ARM PC yet.
+- **ARM is new.** Its tests pass on a real ARM machine, but nobody has sung through
+  it on an ARM PC yet.
 - **Linux can't sing yet.** It builds there and passes its tests, but it still
   needs a live audio backend beside `wasapi.rs`, with the same two functions,
   `devices` and `run`.

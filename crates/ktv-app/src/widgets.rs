@@ -1,11 +1,12 @@
 //! Knob, level meter and EQ graph.
 
+use crate::live::{LiveVoice, across, hz_at};
 use crate::theme::colors;
 use eframe::egui::{
-    Align2, Color32, EventFilter, FontId, Key, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui, Widget,
-    WidgetInfo, lerp, pos2, remap_clamp, vec2,
+    Align2, Color32, CursorIcon, EventFilter, FontId, Key, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
+    Vec2, Widget, WidgetInfo, lerp, pos2, remap_clamp, vec2,
 };
-use ktv_dsp::{EQ_BANDS, Engine};
+use ktv_dsp::{EQ_BANDS, EQ_MAIN, Engine, VoiceEq};
 use std::f32::consts::TAU;
 use std::ops::RangeInclusive;
 
@@ -127,66 +128,159 @@ pub fn meter(ui: &mut Ui, label: &str, db: f32, width: f32) {
     response.on_hover_text(shown);
 }
 
-/// Response curve with one handle per band. Drag a handle up or down, double-click to reset it.
-pub fn eq_graph(ui: &mut Ui, eq_db: &mut [f32; EQ_BANDS.len()], accent: Color32, width: f32, height: f32) {
-    const MAX_DB: f32 = 12.0;
-    let c = colors(ui);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let plot = Rect::from_min_max(rect.min + vec2(8.0, 8.0), rect.max - vec2(8.0, 20.0));
-    let x = |hz: f32| remap_clamp(hz.ln(), 50f32.ln()..=18_000f32.ln(), plot.x_range());
-    let y = |db: f32| remap_clamp(db, -MAX_DB..=MAX_DB, plot.bottom()..=plot.top());
+/// "250 Hz" or "3.5 kHz".
+pub fn pitch(hz: f32) -> String {
+    if hz < 999.5 { format!("{hz:.0} Hz") } else { format!("{} kHz", (hz / 100.0).round() / 10.0) }
+}
 
-    let painter = ui.painter().clone();
-    painter.rect_filled(rect, 6.0, c.sunken);
-    for db in [-6.0, 0.0, 6.0] {
-        painter.hline(
-            plot.x_range(),
-            y(db),
-            Stroke::new(1.0, if db == 0.0 { c.track } else { c.track.gamma_multiply(0.5) }),
-        );
-    }
-    for (i, hz) in EQ_BANDS.into_iter().enumerate() {
-        let name = if hz < 1000.0 { format!("{hz:.0} Hz") } else { format!("{} kHz", hz / 1000.0) };
-        let hit = Rect::from_center_size(pos2(x(hz), plot.center().y), vec2(plot.width() / 6.0, plot.height()));
-        let response = ui.interact(hit, ui.scope_id().with(("eq", i)), Sense::click_and_drag());
-        if response.dragged() {
-            let step = response.drag_delta().y / plot.height() * MAX_DB * 2.0;
-            eq_db[i] = (eq_db[i] - step).clamp(-MAX_DB, MAX_DB);
+const MAX_DB: f32 = 12.0;
+/// How far a band can be moved.
+pub const EQ_HZ: RangeInclusive<f32> = 50.0..=16_000.0;
+pub const EQ_OCTAVES: RangeInclusive<f32> = 0.2..=4.0;
+
+/// The EQ curve over the live voice, with one handle per band.
+pub struct EqGraph<'a> {
+    pub bands: &'a mut VoiceEq,
+    pub voice: &'a LiveVoice,
+    /// The band being edited. With this, handles also move sideways and the graph shows its scales.
+    /// Without it, only the main bands and those in use have handles, which go up and down.
+    pub picked: Option<&'a mut usize>,
+    pub size: Vec2,
+}
+
+impl EqGraph<'_> {
+    pub fn show(self, ui: &mut Ui) {
+        let Self { bands, voice, mut picked, size } = self;
+        let c = colors(ui);
+        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let plot = Rect::from_min_max(rect.min + vec2(8.0, 8.0), rect.max - vec2(8.0, 20.0));
+        let x = |hz: f32| lerp(plot.x_range(), across(hz));
+        let y = |db: f32| remap_clamp(db, -MAX_DB..=MAX_DB, plot.bottom()..=plot.top());
+        let caption_y = rect.bottom() - 9.0;
+        let advanced = picked.is_some();
+
+        let painter = ui.painter().clone();
+        let text = |at: Pos2, align, words: String, size, color| {
+            painter.text(at, align, words, FontId::proportional(size), color);
+        };
+        painter.rect_filled(rect, 6.0, c.sunken);
+        for db in [-6.0, 0.0, 6.0] {
+            let color = if db == 0.0 { c.track } else { c.track.gamma_multiply(0.5) };
+            painter.hline(plot.x_range(), y(db), Stroke::new(1.0, color));
         }
-        if response.double_clicked() {
-            eq_db[i] = 0.0;
+        if advanced {
+            for hz in [100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0, 10_000.0] {
+                painter.vline(x(hz), plot.y_range(), Stroke::new(1.0, c.track.gamma_multiply(0.5)));
+                text(pos2(x(hz), caption_y), Align2::CENTER_CENTER, pitch(hz), 11.5, c.muted);
+            }
+            for db in [-6.0, 6.0] {
+                text(pos2(plot.left(), y(db) - 1.0), Align2::LEFT_BOTTOM, format!("{db:+} dB"), 11.0, c.muted);
+            }
         }
-        response.widget_info(|| WidgetInfo::slider(ui.is_enabled(), eq_db[i] as f64, format!("EQ {name}")));
-        let active = response.hovered() || response.dragged();
-        let caption = if active { format!("{:+.1} dB", eq_db[i]) } else { name };
-        let color = if active { c.text } else { c.muted };
-        painter.text(
-            pos2(x(hz), rect.bottom() - 9.0),
-            Align2::CENTER_CENTER,
-            caption,
-            FontId::proportional(11.5),
-            color,
-        );
-        response.on_hover_cursor(eframe::egui::CursorIcon::ResizeVertical);
-    }
-    draw_curve(&painter, plot, eq_db, accent, &x, &y);
-    for (hz, db) in EQ_BANDS.into_iter().zip(*eq_db) {
-        painter.circle(pos2(x(hz), y(db)), 5.0, accent, Stroke::new(1.5, c.text));
+        voice.draw(&painter.with_clip_rect(rect), plot, c);
+
+        // Handles from low to high, so that each one's column can end halfway to its neighbours.
+        let mut shown: Vec<usize> =
+            (0..EQ_BANDS).filter(|i| advanced || EQ_MAIN.contains(i) || bands[*i].db != 0.0).collect();
+        shown.sort_by(|a, b| bands[*a].hz.total_cmp(&bands[*b].hz));
+        let places: Vec<f32> = shown.iter().map(|i| x(bands[*i].hz)).collect();
+        let mut captions_end = rect.left();
+        let mut on_handle = false;
+        for (n, &i) in shown.iter().enumerate() {
+            let band = &mut bands[i];
+            let hit = if advanced {
+                Rect::from_center_size(pos2(places[n], y(band.db)), vec2(26.0, 26.0))
+            } else {
+                let half = |to: Option<&f32>| to.map_or(28.0, |to| (to - places[n]).abs() * 0.5).min(28.0);
+                let left = half(n.checked_sub(1).map(|n| &places[n]));
+                Rect::from_x_y_ranges(places[n] - left..=places[n] + half(places.get(n + 1)), plot.y_range())
+            };
+            let response = ui.interact(hit, ui.scope_id().with(("eq", i)), Sense::click_and_drag());
+            let fine = if ui.input(|i| i.modifiers.shift) { 0.2 } else { 1.0 };
+            if response.dragged() {
+                let step = response.drag_delta() * fine;
+                band.db = (band.db - step.y / plot.height() * MAX_DB * 2.0).clamp(-MAX_DB, MAX_DB);
+                if advanced && step.x != 0.0 {
+                    let to = across(band.hz) + step.x / plot.width();
+                    band.hz = hz_at(to).clamp(*EQ_HZ.start(), *EQ_HZ.end());
+                }
+            }
+            if response.double_clicked() {
+                band.db = 0.0;
+            }
+            if advanced && response.hovered() {
+                let turn = ui.input(|i| i.smooth_scroll_delta().y) / 300.0 * fine;
+                band.octaves = (band.octaves * 2f32.powf(turn)).clamp(*EQ_OCTAVES.start(), *EQ_OCTAVES.end());
+            }
+            if let Some(picked) = &mut picked
+                && (response.clicked() || response.drag_started())
+            {
+                **picked = i;
+            }
+            let name = pitch(band.hz);
+            response.widget_info(|| WidgetInfo::slider(ui.is_enabled(), band.db as f64, format!("EQ {name}")));
+            let active = response.hovered() || response.dragged();
+            on_handle |= active;
+            if advanced {
+                response.on_hover_cursor(CursorIcon::Grab).on_hover_text(format!(
+                    "Band {}: {name}, {:+.1} dB",
+                    i + 1,
+                    band.db
+                ));
+            } else {
+                // Bands that were moved close together would print over each other.
+                if active || places[n] - 21.0 >= captions_end {
+                    captions_end = places[n] + 21.0;
+                    let words = if active { format!("{:+.1} dB", band.db) } else { name };
+                    let color = if active { c.text } else { c.muted };
+                    text(pos2(places[n], caption_y), Align2::CENTER_CENTER, words, 11.5, color);
+                }
+                response.on_hover_cursor(CursorIcon::ResizeVertical);
+            }
+        }
+
+        draw_curve(&painter, plot, bands, c.voice, &x, &y);
+        for i in shown {
+            let at = pos2(x(bands[i].hz), y(bands[i].db));
+            match picked.as_deref() {
+                None => _ = painter.circle(at, 5.0, c.voice, Stroke::new(1.5, c.text)),
+                Some(picked) => {
+                    let (fill, ink) = if *picked == i { (c.voice, c.page) } else { (c.raised, c.text) };
+                    painter.circle(at, 9.0, fill, Stroke::new(1.5, if *picked == i { c.text } else { c.voice }));
+                    text(at, Align2::CENTER_CENTER, (i + 1).to_string(), 12.0, ink);
+                }
+            }
+        }
+
+        // A line under the pointer names any pitch, such as a harsh peak in the voice.
+        if advanced
+            && !on_handle
+            && let Some(at) =
+                ui.input(|i| i.pointer.hover_pos()).filter(|p| plot.contains(*p) && ui.rect_contains_pointer(rect))
+        {
+            painter.vline(at.x, plot.y_range(), Stroke::new(1.0, c.muted));
+            let right = at.x < plot.right() - 60.0;
+            let (shift, align) = if right { (6.0, Align2::LEFT_TOP) } else { (-6.0, Align2::RIGHT_TOP) };
+            let name = pitch(hz_at((at.x - plot.left()) / plot.width()));
+            text(pos2(at.x + shift, plot.top()), align, name, 12.5, c.text);
+        }
     }
 }
 
 fn draw_curve(
     painter: &Painter,
     plot: Rect,
-    eq_db: &[f32; EQ_BANDS.len()],
+    bands: &VoiceEq,
     accent: Color32,
     x: &dyn Fn(f32) -> f32,
     y: &dyn Fn(f32) -> f32,
 ) {
     const RATE: f32 = 48_000.0;
-    let bands = Engine::eq_coefs(RATE, eq_db);
-    let curve: Vec<Pos2> = (0..=90)
-        .map(|i| 50.0 * (18_000f32 / 50.0).powf(i as f32 / 90.0))
+    let bands = Engine::eq_coefs(RATE, bands);
+    // Close enough together that a narrow band keeps its tip.
+    let steps = (plot.width() / 3.0) as usize;
+    let curve: Vec<Pos2> = (0..=steps)
+        .map(|i| hz_at(i as f32 / steps as f32))
         .map(|hz| pos2(x(hz), y(bands.iter().map(|c| c.response_db(RATE, hz)).sum())))
         .collect();
     // Shade between the curve and the 0 dB line.

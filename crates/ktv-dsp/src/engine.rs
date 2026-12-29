@@ -4,15 +4,15 @@ use crate::biquad::{Biquad, Coefs};
 use crate::dynamics::{Compressor, Gate, Limiter};
 use crate::echo::Echo;
 use crate::howl::{HowlGuard, MAX_NOTCHES};
-use crate::params::{EQ_BANDS, Listening, MIC_COUNT, Params};
+use crate::params::{EQ_BANDS, Listening, MIC_COUNT, Params, VoiceEq};
 use crate::reverb::Reverb;
 use crate::shifter::FrequencyShifter;
+use crate::spectrum::Scope;
 use crate::tune::{Note, Tuner};
 use crate::util::{Smoother, db_to_gain, gain_to_db, one_pole};
 
 /// Filter settings and notch depths update once per this many samples.
 const TICK: usize = 32;
-const EQ_Q: f32 = 0.9;
 const CEILING_DB: f32 = -1.0;
 /// Share of the echo that also goes to the reverb, so repeats sit in the same room.
 const ECHO_TO_REVERB: f32 = 0.3;
@@ -43,7 +43,7 @@ struct MicStrip {
     gate: Gate,
     tuner: Tuner,
     comp: Compressor,
-    eq: [Biquad; EQ_BANDS.len()],
+    eq: [Biquad; EQ_BANDS],
     peak: f32,
 }
 
@@ -56,7 +56,7 @@ impl MicStrip {
             gate: Gate::new(sr),
             tuner: Tuner::new(sr),
             comp: Compressor::new(sr),
-            eq: [Biquad::new(Coefs::IDENTITY); EQ_BANDS.len()],
+            eq: [Biquad::new(Coefs::IDENTITY); EQ_BANDS],
             peak: 0.0,
         }
     }
@@ -78,7 +78,7 @@ pub struct Engine {
     silent: bool,
     mics: [MicStrip; MIC_COUNT],
     low_cut_hz: f32,
-    eq_db: [f32; EQ_BANDS.len()],
+    eq: VoiceEq,
     glide: f32,
     until_tick: usize,
     shifter: FrequencyShifter,
@@ -91,6 +91,7 @@ pub struct Engine {
     limiter: Limiter,
     out_peak: [f32; 2],
     limiter_low: f32,
+    scope: Scope,
 }
 
 impl Engine {
@@ -103,7 +104,7 @@ impl Engine {
             silent: false,
             mics: std::array::from_fn(|_| MicStrip::new(sr)),
             low_cut_hz: params.sound.low_cut_hz,
-            eq_db: params.sound.eq_db,
+            eq: params.sound.eq,
             glide: one_pole(30.0, sr / TICK as f32),
             until_tick: 0,
             shifter: FrequencyShifter::new(sr),
@@ -117,10 +118,16 @@ impl Engine {
             limiter: Limiter::new(CEILING_DB, sr),
             out_peak: [0.0; 2],
             limiter_low: 1.0,
+            scope: Scope::default(),
         };
         engine.apply();
         engine.update_filters();
         engine
+    }
+
+    /// Sends the voice to `scope`, so that another thread can draw it.
+    pub fn show_on(&mut self, scope: Scope) {
+        self.scope = scope;
     }
 
     pub fn set_params(&mut self, params: Params) {
@@ -160,13 +167,15 @@ impl Engine {
     fn update_filters(&mut self) {
         let sound = &self.params.sound;
         self.low_cut_hz += (sound.low_cut_hz - self.low_cut_hz) * self.glide;
-        for (now, set) in self.eq_db.iter_mut().zip(sound.eq_db) {
-            let target = if self.params.bypass { 0.0 } else { set };
-            *now += (target - *now) * self.glide;
+        for (now, set) in self.eq.iter_mut().zip(sound.eq) {
+            let db = if self.params.bypass { 0.0 } else { set.db };
+            now.hz += (set.hz - now.hz) * self.glide;
+            now.db += (db - now.db) * self.glide;
+            now.octaves += (set.octaves - now.octaves) * self.glide;
         }
         // Two sections with these Q values make a fourth-order Butterworth filter.
         let low_cut = [0.541, 1.307].map(|q| Coefs::high_pass(self.sr, self.low_cut_hz, q));
-        let eq = Self::eq_coefs(self.sr, &self.eq_db);
+        let eq = Self::eq_coefs(self.sr, &self.eq);
         for strip in &mut self.mics {
             strip.low_cut.iter_mut().zip(low_cut).for_each(|(f, c)| f.coefs = c);
             strip.eq.iter_mut().zip(eq).for_each(|(f, c)| f.coefs = c);
@@ -174,11 +183,15 @@ impl Engine {
         }
     }
 
-    pub fn eq_coefs(sr: f32, eq_db: &[f32; EQ_BANDS.len()]) -> [Coefs; EQ_BANDS.len()] {
-        std::array::from_fn(|i| match i {
-            0 => Coefs::low_shelf(sr, EQ_BANDS[i], eq_db[i]),
-            i if i == EQ_BANDS.len() - 1 => Coefs::high_shelf(sr, EQ_BANDS[i], eq_db[i]),
-            i => Coefs::peak(sr, EQ_BANDS[i], EQ_Q, eq_db[i]),
+    pub fn eq_coefs(sr: f32, eq: &VoiceEq) -> [Coefs; EQ_BANDS] {
+        const LAST: usize = EQ_BANDS - 1;
+        std::array::from_fn(|i| match (i, eq[i]) {
+            (0, band) => Coefs::low_shelf(sr, band.hz, band.db),
+            (LAST, band) => Coefs::high_shelf(sr, band.hz, band.db),
+            (_, band) => {
+                let q = 0.5 / (std::f32::consts::LN_2 * 0.5 * band.octaves.clamp(0.05, 8.0)).sinh();
+                Coefs::peak(sr, band.hz, q, band.db)
+            }
         })
     }
 
@@ -198,6 +211,7 @@ impl Engine {
             for (strip, x) in self.mics.iter_mut().zip(&frame[..used]) {
                 voice += strip.process(*x);
             }
+            self.scope.push(voice);
             let voice = self.shifter.process(voice);
 
             let (echo_l, echo_r) = self.echo.process(voice);
@@ -218,8 +232,9 @@ impl Engine {
         if output.iter().any(|v| !v.is_finite()) {
             // Never send garbage to the speakers. Start again from a clean state.
             output.fill(0.0);
-            let silent = self.silent;
+            let (silent, scope) = (self.silent, self.scope.clone());
             *self = Self::new(self.sr, self.params);
+            self.show_on(scope);
             self.set_silent(silent);
         }
     }

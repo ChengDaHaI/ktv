@@ -1,15 +1,21 @@
 //! The control panel. Knows nothing about devices or threads, so tests can drive it directly.
 
+use crate::live::LiveVoice;
 use crate::settings::Settings;
 use crate::theme::{Theme, colors};
-use crate::widgets::{Knob, eq_graph, meter};
+use crate::widgets::{EQ_HZ, EQ_OCTAVES, EqGraph, Knob, meter, pitch};
 use eframe::egui::{self, Button, Color32, ComboBox, Frame, Label, Layout, RichText, Ui, vec2};
 use ktv_audio::{Device, Devices, Status, Stream};
 use ktv_dsp::util::gain_to_db;
-use ktv_dsp::{Listening, Setup, Sound, presets};
+use ktv_dsp::{EQ_BANDS, Listening, Setup, Sound, presets};
 
 /// Window size that shows everything without scrolling.
-pub const WINDOW: [f32; 2] = [1124.0, 580.0];
+const WINDOW: [f32; 2] = [1124.0, 580.0];
+/// What the advanced mode adds to the height. The big equalizer takes any room beyond that,
+/// and gives up to this much back when the screen is small.
+const ADVANCED_HEIGHT: f32 = 278.0;
+const BIG_GRAPH: f32 = 210.0;
+const BIG_GRAPH_SPARE: f32 = 70.0;
 const CARD_HEIGHT: f32 = 236.0;
 const CARD_GAP: f32 = 10.0;
 const CARD_MARGIN: f32 = 12.0;
@@ -23,6 +29,30 @@ const TUNE_WIDTH: f32 = 500.0;
 const GUARD_WIDTH: f32 = ROW_WIDTH - TUNE_WIDTH - 4.0 * CARD_MARGIN - CARD_GAP;
 
 const NOTES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+
+pub fn window(advanced: bool) -> [f32; 2] {
+    [WINDOW[0], WINDOW[1] + if advanced { ADVANCED_HEIGHT } else { 0.0 }]
+}
+
+/// Makes room for the big equalizer or takes it back, staying on the screen.
+fn resize_window(ctx: &egui::Context, advanced: bool) {
+    const TASKBAR: f32 = 48.0;
+    let v = ctx.input(|i| i.viewport().clone());
+    let (Some(inner), Some(outer), Some(screen)) = (v.inner_rect, v.outer_rect, v.monitor_size) else { return };
+    if v.maximized == Some(true) || v.fullscreen == Some(true) {
+        return;
+    }
+    let grow = if advanced { ADVANCED_HEIGHT } else { -ADVANCED_HEIGHT };
+    let frame = outer.height() - inner.height();
+    let height = (inner.height() + grow).min(screen.y - TASKBAR - frame).max(inner.height().min(WINDOW[1]));
+    // Only the main screen's place is known. Elsewhere, the window stays where it is.
+    let over = outer.top() + height + frame - (screen.y - TASKBAR);
+    if over > 0.0 && egui::Rect::from_min_size(egui::Pos2::ZERO, screen).contains(outer.center()) {
+        let top = egui::pos2(outer.left(), (outer.top() - over).max(0.0));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(top));
+    }
+    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(inner.width(), height)));
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -39,6 +69,10 @@ pub struct View {
     pub stream: Option<Stream>,
     pub status: Status,
     pub error: Option<String>,
+    /// What the equalizer draws behind its curve.
+    pub voice: LiveVoice,
+    /// The band picked in the big equalizer.
+    band: usize,
     /// Meter positions in dB, which fall slowly so they can be read.
     mic_db: [f32; 2],
     out_db: [f32; 2],
@@ -52,6 +86,9 @@ fn decibels(v: f32) -> String {
 }
 fn hertz(v: f32) -> String {
     if v >= 1000.0 { format!("{:.1} kHz", v / 1000.0) } else { format!("{v:.0} Hz") }
+}
+fn octaves(v: f32) -> String {
+    format!("{v:.1} oct")
 }
 fn shift(v: f32) -> String {
     if v < 0.05 { "Off".into() } else { format!("+{v:.1} Hz") }
@@ -112,6 +149,8 @@ impl View {
             stream: None,
             status: Status::default(),
             error: None,
+            voice: LiveVoice::default(),
+            band: 1,
             mic_db: [-60.0; 2],
             out_db: [-60.0; 2],
         }
@@ -133,12 +172,17 @@ impl View {
         let c = colors(ui);
         let mut action = None;
         egui::CentralPanel::default().frame(Frame::new().fill(c.page).inner_margin(14)).show(ui, |ui| {
+            let room = ui.available_height() + 28.0 - window(true)[1];
             let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
             egui::ScrollArea::both().scroll_bar_visibility(hidden).show(ui, |ui| {
                 action = self.top_bar(ui);
                 ui.add_space(2.0);
                 self.preset_row(ui);
                 ui.add_space(2.0);
+                if self.settings.advanced {
+                    self.equalizer(ui, BIG_GRAPH + room.max(-BIG_GRAPH_SPARE));
+                    ui.add_space(2.0);
+                }
                 ui.horizontal_top(|ui| {
                     ui.spacing_mut().item_spacing.x = CARD_GAP;
                     self.mic_card(ui);
@@ -188,6 +232,12 @@ impl View {
                 if ui.add(button).on_hover_text("Switch off to hear your plain voice for comparison").clicked() {
                     *bypass = !*bypass;
                 }
+                let advanced = &mut self.settings.advanced;
+                let button = Button::selectable(*advanced, "Advanced").frame_when_inactive(true);
+                if ui.add(button).on_hover_text("A big equalizer with eight bands you can move and shape").clicked() {
+                    *advanced = !*advanced;
+                    resize_window(ui.ctx(), *advanced);
+                }
             });
         });
         action
@@ -217,6 +267,76 @@ impl View {
     fn base_sound(&self) -> Sound {
         let all = presets();
         all.iter().find(|(name, _)| *name == self.settings.preset).unwrap_or(&all[0]).1
+    }
+
+    fn equalizer(&mut self, ui: &mut Ui, height: f32) {
+        let c = colors(ui);
+        Frame::new().fill(c.card).corner_radius(10).inner_margin(CARD_MARGIN).show(ui, |ui| {
+            let width = ROW_WIDTH - 2.0 * CARD_MARGIN;
+            ui.set_width(width);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Equalizer").size(15.0).strong().color(c.voice));
+                let hint = if self.stream.is_some() {
+                    "Your voice, live. Drag a number to shape it, and scroll on it to change its width."
+                } else {
+                    "Press Start to see your voice here."
+                };
+                ui.label(RichText::new(hint).color(c.muted));
+            });
+            EqGraph {
+                bands: &mut self.settings.params.sound.eq,
+                voice: &self.voice,
+                picked: Some(&mut self.band),
+                size: vec2(width, height),
+            }
+            .show(ui);
+        });
+    }
+
+    /// Exact settings for the band picked in the big equalizer.
+    fn band_controls(&mut self, ui: &mut Ui) {
+        let c = colors(ui);
+        let base = self.base_sound().eq[self.band];
+        let eq = &mut self.settings.params.sound.eq;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().button_padding = vec2(4.0, 4.0);
+            for (i, band) in eq.iter().enumerate() {
+                let button = Button::selectable(self.band == i, (i + 1).to_string()).frame_when_inactive(true);
+                let button = ui.add(button.min_size(vec2(36.0, 26.0)));
+                if button.on_hover_text(format!("Band {} at {}", i + 1, pitch(band.hz))).clicked() {
+                    self.band = i;
+                }
+            }
+        });
+        let (kind, bell) = match self.band {
+            0 => ("Low shelf", false),
+            i if i == EQ_BANDS - 1 => ("High shelf", false),
+            _ => ("Bell", true),
+        };
+        ui.horizontal(|ui| {
+            let knob = |label, value, range, default, log, format| Knob {
+                label,
+                value,
+                range,
+                default,
+                log,
+                accent: c.voice,
+                format,
+            };
+            let band = &mut eq[self.band];
+            ui.add(knob("Frequency", &mut band.hz, EQ_HZ, base.hz, true, pitch));
+            ui.add(knob("Gain", &mut band.db, -12.0..=12.0, base.db, false, decibels));
+            ui.add_enabled(bell, knob("Width", &mut band.octaves, EQ_OCTAVES, base.octaves, true, octaves))
+                .on_hover_text("Narrow bells cut one harsh pitch. Wide ones change the tone.");
+            ui.vertical(|ui| {
+                ui.add_space(12.0);
+                ui.label(RichText::new(kind).color(c.muted));
+                if ui.button("Flatten").on_hover_text("Sets every band to 0 dB").clicked() {
+                    eq.iter_mut().for_each(|band| band.db = 0.0);
+                }
+            });
+        });
     }
 
     fn mic_card(&mut self, ui: &mut Ui) {
@@ -259,9 +379,15 @@ impl View {
     fn voice_card(&mut self, ui: &mut Ui) {
         let c = colors(ui);
         let base = self.base_sound();
-        let sound = &mut self.settings.params.sound;
         card(ui, VOICE_WIDTH, "Voice", c.voice, |ui| {
-            eq_graph(ui, &mut sound.eq_db, c.voice, VOICE_WIDTH, 118.0);
+            if self.settings.advanced {
+                ui.spacing_mut().item_spacing.y = 5.0;
+                self.band_controls(ui);
+            } else {
+                let bands = &mut self.settings.params.sound.eq;
+                EqGraph { bands, voice: &self.voice, picked: None, size: vec2(VOICE_WIDTH, 118.0) }.show(ui);
+            }
+            let sound = &mut self.settings.params.sound;
             ui.horizontal(|ui| {
                 let knob = |label, value, range, default, log, format| Knob {
                     label,
@@ -577,7 +703,7 @@ mod tests {
     fn harness(view: View) -> (Harness<'static, View>, Seen) {
         let seen = Seen::default();
         let log = seen.clone();
-        let harness = Harness::builder().with_size(WINDOW).build_ui_state(
+        let harness = Harness::builder().with_size(window(view.settings.advanced)).build_ui_state(
             move |ui, view: &mut View| {
                 crate::theme::apply(ui.ctx(), view.settings.theme);
                 log.borrow_mut().extend(view.show(ui));
@@ -742,14 +868,79 @@ mod tests {
 
     #[test]
     fn everything_fits_in_the_default_window() {
-        let mut view = view();
-        view.stream = Some(stream());
-        let (mut ui, _) = harness(view);
-        ui.run();
-        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW.into());
-        for label in ["Effects on", "Volume", "Strength", "Pitch shift", "Room tone", "Refresh", "Mic 2 gain"] {
-            let rect = ui.get_by_label(label).rect();
-            assert!(window.contains_rect(rect), "'{label}' sits at {rect:?}");
+        for advanced in [false, true] {
+            let mut view = view();
+            view.stream = Some(stream());
+            view.settings.advanced = advanced;
+            let (mut ui, _) = harness(view);
+            ui.run();
+            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, window(advanced).into());
+            for label in ["Effects on", "Volume", "Strength", "Pitch shift", "Room tone", "Refresh", "Mic 2 gain"] {
+                let rect = ui.get_by_label(label).rect();
+                assert!(window.contains_rect(rect), "'{label}' sits at {rect:?}, advanced: {advanced}");
+            }
+            let message = ui.get_by_label_contains("Running at 48 kHz").rect();
+            assert!(window.shrink(8.0).contains_rect(message), "the last line sits at {message:?}");
         }
+    }
+
+    fn drag(ui: &mut Harness<View>, from: egui::Pos2, by: egui::Vec2) {
+        ui.drag_at(from);
+        ui.run();
+        // The first bit only tells a drag from a click.
+        for part in 1..=10 {
+            ui.hover_at(from + by * part as f32 / 10.0);
+            ui.run();
+        }
+        ui.drop_at(from + by);
+        ui.run();
+    }
+
+    #[test]
+    fn advanced_bands_move_every_way_and_simple_ones_only_up_and_down() {
+        let (mut ui, _) = harness(view());
+        let before = ui.state().settings.params.sound.eq;
+        let handle = ui.get_by_label("EQ 1 kHz").rect().center();
+        drag(&mut ui, handle, vec2(20.0, -20.0));
+        let simple = ui.state().settings.params.sound.eq;
+        assert!(simple[3].db > 2.0 && simple[3].hz == before[3].hz, "{:?}", simple[3]);
+
+        ui.get_by_label("Advanced").click();
+        ui.run();
+        assert_eq!(ui.state().settings.params.sound.eq, simple, "opening it must not change the sound");
+        ui.set_size(window(true).into());
+        ui.run();
+        let handle = ui.get_by_label("EQ 2 kHz").rect().center();
+        drag(&mut ui, handle, vec2(60.0, 30.0));
+        let band = ui.state().settings.params.sound.eq[4];
+        assert!(band.db < -2.0 && band.hz > 2300.0, "{band:?}");
+        // Touching a band picks it, so the knobs belong to it now.
+        assert_eq!(ui.state().band, 4);
+        ui.get_by_label("Width").focus();
+        ui.run();
+        ui.key_press(egui::Key::ArrowDown);
+        ui.run();
+        assert!(ui.state().settings.params.sound.eq[4].octaves < band.octaves);
+
+        // Going back keeps the sound, and the moved band stays visible.
+        let shaped = ui.state().settings.params.sound.eq;
+        ui.get_by_label("Advanced").click();
+        ui.run();
+        assert_eq!(ui.state().settings.params.sound.eq, shaped);
+        ui.get_by_label(&format!("EQ {}", pitch(shaped[4].hz)));
+    }
+
+    #[test]
+    fn shelves_have_no_width_and_flatten_clears_every_band() {
+        let mut view = view();
+        view.settings.advanced = true;
+        let (mut ui, _) = harness(view);
+        ui.get_by_label("8").click();
+        ui.run();
+        ui.get_by_label("High shelf");
+        assert!(ui.get_by_label("Width").accesskit_node().is_disabled());
+        ui.get_by_label("Flatten").click();
+        ui.run();
+        assert!(ui.state().settings.params.sound.eq.iter().all(|band| band.db == 0.0));
     }
 }
