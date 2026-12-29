@@ -38,10 +38,6 @@ else, and KTV adds your voice on top with live echo, reverb and auto-tune.
 - 📦 **One file.** Nothing to install, and no account. Your voice is never
   recorded and never leaves your PC.
 
-> **Newer than 0.1.0:** the advanced mode, the live spectrum, the window that zooms,
-> and Save and Load come with the next release. Until then, [build it](#build-it) to
-> try them.
-
 ## Pick a sound
 
 | Sound | What you get |
