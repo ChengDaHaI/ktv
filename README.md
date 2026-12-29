@@ -30,11 +30,17 @@ else, and KTV adds your voice on top with live echo, reverb and auto-tune.
 - ⚡ **Quick.** About 17 ms of buffering, so your voice keeps up with you.
 - ✨ **See your voice.** A live spectrum sparkles behind the equalizer, so you can
   shape your sound by eye while you sing.
+- 💾 **Keep what works.** Save your sound to a file and load it another night, or on
+  another PC.
 - 🌗 **Dark or light.** Pick the theme that suits the room.
 - 🔍 **Any size.** Stretch the window and everything grows with it, so you can read
   it from across the room.
 - 📦 **One file.** Nothing to install, and no account. Your voice is never
   recorded and never leaves your PC.
+
+> **Newer than 0.1.0:** the advanced mode, the live spectrum, the window that zooms,
+> and Save and Load come with the next release. Until then, [build it](#build-it) to
+> try them.
 
 ## Pick a sound
 
@@ -49,14 +55,14 @@ else, and KTV adds your voice on top with live echo, reverb and auto-tune.
 | **Host / Speech** | Clear and dry, for talking between songs |
 | **Natural** | Just you, in a nicer room |
 
-Every sound is a starting point. Drag any knob to make it yours.
+Every sound is a starting point. Drag any knob to make it yours, then press
+**Save** to keep it in a file. **Load** brings back every knob, the equalizer, the
+song key and the feedback guard's settings. Your devices, your mic switches, the
+speakers or headphones choice and the theme stay as they are.
 
 ## Shape it yourself
 
 Press **Advanced** for a big equalizer with eight bands.
-
-> **Newer than 0.1.0:** the advanced mode, the live spectrum and the window that
-> zooms come with the next release. Until then, [build it](#build-it) to try them.
 
 <picture>
 <source media="(prefers-color-scheme: light)" srcset="docs/advanced-light.png">

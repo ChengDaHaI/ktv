@@ -1,6 +1,7 @@
 // Release builds open without a console window behind them.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod files;
 mod live;
 mod settings;
 mod theme;
@@ -8,9 +9,11 @@ mod view;
 mod widgets;
 
 use eframe::egui;
+use files::{Done, Job};
 use ktv_audio::{Config, Session};
 use ktv_dsp::{Detail, Spectrum};
 use settings::Settings;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 use view::{Action, View};
 
@@ -30,6 +33,8 @@ struct App {
     /// Pictures drawn, up to the one that repeats the title bar color.
     drawn: u8,
     zoomed: bool,
+    /// Answers from a file dialog that is still open.
+    asking: Option<Receiver<Done>>,
 }
 
 impl App {
@@ -52,6 +57,7 @@ impl App {
             last_frame: Instant::now(),
             drawn: 0,
             zoomed: false,
+            asking: None,
         }
     }
 
@@ -112,7 +118,38 @@ impl App {
         self.view.update_status(Default::default(), f32::INFINITY);
     }
 
-    fn handle(&mut self, action: Action) {
+    /// Opens a file dialog, one at a time.
+    fn ask(&mut self, job: Job, ctx: &egui::Context, frame: &eframe::Frame) {
+        if self.asking.is_none() {
+            let ctx = ctx.clone();
+            self.asking = Some(files::ask(job, files::owner(frame), move || ctx.request_repaint()));
+        }
+    }
+
+    fn finish_asking(&mut self) {
+        let Some(asking) = &self.asking else { return };
+        let done = match asking.try_recv() {
+            Ok(done) => done,
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Done::Cancelled,
+        };
+        self.asking = None;
+        match done {
+            Done::Cancelled => {}
+            Done::Failed(reason) => self.view.note(reason, true),
+            Done::Saved(name) => {
+                self.view.note(format!("Saved \"{name}\"."), false);
+                self.view.file = Some(name);
+            }
+            Done::Loaded(name, sound) => {
+                self.view.use_sound(*sound);
+                self.view.note(format!("Loaded \"{name}\"."), false);
+                self.view.file = Some(name);
+            }
+        }
+    }
+
+    fn handle(&mut self, action: Action, ctx: &egui::Context, frame: &eframe::Frame) {
         match action {
             Action::Start => self.start(),
             Action::Stop => self.stop(),
@@ -128,6 +165,11 @@ impl App {
                 }
                 Err(e) => self.view.error = Some(e),
             },
+            Action::SaveSound => {
+                let name = self.view.file.clone().unwrap_or("My sound".into());
+                self.ask(Job::Save(Box::new(self.view.sound()), name), ctx, frame);
+            }
+            Action::LoadSound => self.ask(Job::Load, ctx, frame),
         }
     }
 
@@ -139,7 +181,7 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let dt = self.last_frame.elapsed().as_secs_f32();
         self.last_frame = Instant::now();
         self.repeat_title_bar_color(ui.ctx());
@@ -162,8 +204,9 @@ impl eframe::App for App {
         }
 
         let before = self.view.settings.clone();
+        self.finish_asking();
         if let Some(action) = self.view.show(ui) {
-            self.handle(action);
+            self.handle(action, ui.ctx(), frame);
             ui.ctx().request_repaint();
         }
 

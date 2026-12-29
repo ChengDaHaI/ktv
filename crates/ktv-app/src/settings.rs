@@ -46,7 +46,8 @@ impl Settings {
     /// Falls back to defaults if there is no file yet or it cannot be read.
     pub fn load() -> Self {
         let text = Self::path().and_then(|p| std::fs::read_to_string(p).ok());
-        text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        let settings: Self = text.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        Self { params: settings.params.limited(), ..settings }
     }
 
     pub fn save(&self) -> Result<(), String> {

@@ -1,13 +1,15 @@
 //! The control panel. Knows nothing about devices or threads, so tests can drive it directly.
 
+use crate::files::SoundFile;
 use crate::live::LiveVoice;
 use crate::settings::Settings;
 use crate::theme::{Theme, colors};
-use crate::widgets::{EQ_HZ, EQ_OCTAVES, EqGraph, Knob, meter, pitch};
+use crate::widgets::{EqGraph, Knob, meter, pitch};
 use eframe::egui::{self, Button, Color32, ComboBox, Frame, Label, Layout, RichText, Ui, vec2};
 use ktv_audio::{Device, Devices, Status, Stream};
 use ktv_dsp::util::gain_to_db;
-use ktv_dsp::{EQ_BANDS, Listening, Setup, Sound, presets};
+use ktv_dsp::{EQ_BANDS, Listening, Setup, Sound, limits, presets};
+use std::time::{Duration, Instant};
 
 /// Window size that shows everything at its normal size.
 const WINDOW: [f32; 2] = [1124.0, 580.0];
@@ -73,6 +75,16 @@ pub enum Action {
     /// The user picked other devices.
     DevicesChanged,
     RefreshDevices,
+    /// Keep the sound in a file, or bring one back.
+    SaveSound,
+    LoadSound,
+}
+
+/// A line that makes way for the usual one after a while.
+struct Note {
+    text: String,
+    bad: bool,
+    until: Instant,
 }
 
 pub struct View {
@@ -81,6 +93,9 @@ pub struct View {
     pub stream: Option<Stream>,
     pub status: Status,
     pub error: Option<String>,
+    note: Option<Note>,
+    /// The file that the sound was last saved to or loaded from.
+    pub file: Option<String>,
     /// What the equalizer draws behind its curve.
     pub voice: LiveVoice,
     /// The band picked in the big equalizer.
@@ -161,11 +176,36 @@ impl View {
             stream: None,
             status: Status::default(),
             error: None,
+            note: None,
+            file: None,
             voice: LiveVoice::default(),
             band: 1,
             mic_db: [-60.0; 2],
             out_db: [-60.0; 2],
         }
+    }
+
+    pub fn sound(&self) -> SoundFile {
+        SoundFile { preset: self.settings.preset.clone(), params: self.settings.params }
+    }
+
+    /// Leaves the switches for the mics, the speakers and the effects as they are. Those depend on
+    /// the room, and a file saved with headphones must not turn the feedback guard off here.
+    pub fn use_sound(&mut self, SoundFile { preset, mut params }: SoundFile) {
+        let known = presets().iter().any(|(name, _)| *name == preset);
+        self.settings.preset = if known { preset } else { presets()[0].0.into() };
+        let now = &mut self.settings.params;
+        params.bypass = now.bypass;
+        params.setup.listening = now.setup.listening;
+        for (mic, now) in params.setup.mics.iter_mut().zip(&now.setup.mics) {
+            mic.on = now.on;
+        }
+        *now = params;
+    }
+
+    /// Shows a line at the bottom for a while. Bad news stays longer.
+    pub fn note(&mut self, text: String, bad: bool) {
+        self.note = Some(Note { text, bad, until: Instant::now() + Duration::from_secs(if bad { 12 } else { 5 }) });
     }
 
     /// Feeds new levels to the meters. `dt` is the time since the last call, in seconds.
@@ -190,7 +230,7 @@ impl View {
             ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
                 action = self.top_bar(ui);
                 ui.add_space(2.0);
-                self.preset_row(ui);
+                action = action.or(self.preset_row(ui));
                 ui.add_space(2.0);
                 if self.settings.advanced {
                     self.equalizer(ui, BIG_GRAPH + spare.y.max(0.0));
@@ -256,10 +296,12 @@ impl View {
         action
     }
 
-    fn preset_row(&mut self, ui: &mut Ui) {
+    fn preset_row(&mut self, ui: &mut Ui) -> Option<Action> {
         let c = colors(ui);
+        let mut action = None;
         ui.horizontal(|ui| {
             ui.set_min_height(LINE_HEIGHT);
+            ui.set_max_width(ROW_WIDTH);
             ui.label(RichText::new("Sound").color(c.muted));
             for (name, sound) in presets() {
                 if choice(ui, self.settings.preset == name, name) {
@@ -273,7 +315,16 @@ impl View {
                     self.settings.params.sound = self.base_sound();
                 }
             }
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Load").on_hover_text("Bring back a sound from a file").clicked() {
+                    action = Some(Action::LoadSound);
+                }
+                if ui.button("Save").on_hover_text("Keep this sound in a file, for later or for another PC").clicked() {
+                    action = Some(Action::SaveSound);
+                }
+            });
         });
+        action
     }
 
     /// The preset as built in, which double-clicking a control returns to.
@@ -338,9 +389,9 @@ impl View {
                 format,
             };
             let band = &mut eq[self.band];
-            ui.add(knob("Frequency", &mut band.hz, EQ_HZ, base.hz, true, pitch));
-            ui.add(knob("Gain", &mut band.db, -12.0..=12.0, base.db, false, decibels));
-            ui.add_enabled(bell, knob("Width", &mut band.octaves, EQ_OCTAVES, base.octaves, true, octaves))
+            ui.add(knob("Frequency", &mut band.hz, limits::EQ_HZ, base.hz, true, pitch));
+            ui.add(knob("Gain", &mut band.db, limits::EQ_DB, base.db, false, decibels));
+            ui.add_enabled(bell, knob("Width", &mut band.octaves, limits::EQ_OCTAVES, base.octaves, true, octaves))
                 .on_hover_text("Narrow bells cut one harsh pitch. Wide ones change the tone.");
             ui.vertical(|ui| {
                 ui.add_space(12.0);
@@ -365,7 +416,7 @@ impl View {
                         Knob {
                             label: if i == 0 { "Mic 1 gain" } else { "Mic 2 gain" },
                             value: &mut mic.gain_db,
-                            range: -24.0..=24.0,
+                            range: limits::MIC_GAIN_DB,
                             default: 0.0,
                             log: false,
                             accent: c.voice,
@@ -411,12 +462,12 @@ impl View {
                     accent: c.voice,
                     format,
                 };
-                ui.add(knob("Low cut", &mut sound.low_cut_hz, 40.0..=300.0, base.low_cut_hz, true, hertz))
+                ui.add(knob("Low cut", &mut sound.low_cut_hz, limits::LOW_CUT_HZ, base.low_cut_hz, true, hertz))
                     .on_hover_text("Removes rumble and handling noise below this pitch");
-                ui.add(knob("Even out", &mut sound.compress, 0.0..=1.0, base.compress, false, percent))
+                ui.add(knob("Even out", &mut sound.compress, limits::LEVEL, base.compress, false, percent))
                     .on_hover_text("Brings quiet and loud singing closer together");
                 ui.add_enabled_ui(sound.gate, |ui| {
-                    ui.add(knob("Gate", &mut sound.gate_db, -70.0..=-20.0, base.gate_db, false, decibels))
+                    ui.add(knob("Gate", &mut sound.gate_db, limits::GATE_DB, base.gate_db, false, decibels))
                         .on_hover_text("Mutes the mic below this level");
                 });
                 ui.vertical(|ui| {
@@ -442,13 +493,20 @@ impl View {
         };
         card(ui, PAIR_WIDTH, "Echo", c.echo, |ui| {
             ui.horizontal(|ui| {
-                ui.add(knob("Echo level", &mut sound.echo, 0.0..=1.0, base.echo, false, percent));
-                ui.add(knob("Echo time", &mut sound.echo_time_ms, 40.0..=800.0, base.echo_time_ms, true, millis));
+                ui.add(knob("Echo level", &mut sound.echo, limits::LEVEL, base.echo, false, percent));
+                ui.add(knob(
+                    "Echo time",
+                    &mut sound.echo_time_ms,
+                    limits::ECHO_TIME_MS,
+                    base.echo_time_ms,
+                    true,
+                    millis,
+                ));
             });
             ui.horizontal(|ui| {
-                ui.add(knob("Repeats", &mut sound.echo_repeat, 0.0..=0.85, base.echo_repeat, false, percent));
+                ui.add(knob("Repeats", &mut sound.echo_repeat, limits::ECHO_REPEAT, base.echo_repeat, false, percent));
                 let tone =
-                    knob("Echo tone", &mut sound.echo_tone_hz, 1000.0..=12_000.0, base.echo_tone_hz, true, hertz);
+                    knob("Echo tone", &mut sound.echo_tone_hz, limits::ECHO_TONE_HZ, base.echo_tone_hz, true, hertz);
                 ui.add(tone).on_hover_text("Lower sounds darker and sits behind the voice");
             });
         });
@@ -469,17 +527,31 @@ impl View {
         };
         card(ui, PAIR_WIDTH, "Reverb", c.reverb, |ui| {
             ui.horizontal(|ui| {
-                ui.add(knob("Room level", &mut sound.reverb, 0.0..=1.0, base.reverb, false, percent));
-                ui.add(knob("Room size", &mut sound.reverb_time_s, 0.3..=6.0, base.reverb_time_s, true, seconds))
-                    .on_hover_text("How long the sound rings on");
+                ui.add(knob("Room level", &mut sound.reverb, limits::LEVEL, base.reverb, false, percent));
+                ui.add(knob(
+                    "Room size",
+                    &mut sound.reverb_time_s,
+                    limits::REVERB_TIME_S,
+                    base.reverb_time_s,
+                    true,
+                    seconds,
+                ))
+                .on_hover_text("How long the sound rings on");
             });
             ui.horizontal(|ui| {
-                ui.add(knob("Pre-delay", &mut sound.reverb_pre_ms, 0.0..=120.0, base.reverb_pre_ms, false, millis))
-                    .on_hover_text("A short wait before the reverb keeps words clear");
+                ui.add(knob(
+                    "Pre-delay",
+                    &mut sound.reverb_pre_ms,
+                    limits::REVERB_PRE_MS,
+                    base.reverb_pre_ms,
+                    false,
+                    millis,
+                ))
+                .on_hover_text("A short wait before the reverb keeps words clear");
                 ui.add(knob(
                     "Room tone",
                     &mut sound.reverb_tone_hz,
-                    1500.0..=14_000.0,
+                    limits::REVERB_TONE_HZ,
                     base.reverb_tone_hz,
                     true,
                     hertz,
@@ -497,7 +569,7 @@ impl View {
                 ui.add(Knob {
                     label: "Dry voice",
                     value: &mut params.sound.voice,
-                    range: 0.0..=1.0,
+                    range: limits::LEVEL,
                     default: base.voice,
                     log: false,
                     accent: c.output,
@@ -506,7 +578,7 @@ impl View {
                 ui.add(Knob {
                     label: "Volume",
                     value: &mut params.setup.master_db,
-                    range: -40.0..=12.0,
+                    range: limits::MASTER_DB,
                     default: Setup::default().master_db,
                     log: false,
                     accent: c.output,
@@ -568,7 +640,7 @@ impl View {
         ui.add(Knob {
             label: "Strength",
             value: &mut self.settings.params.sound.tune,
-            range: 0.0..=1.0,
+            range: limits::LEVEL,
             default: base.tune,
             log: false,
             accent: c.tune,
@@ -608,7 +680,7 @@ impl View {
             Knob {
                 label: "Pitch shift",
                 value: &mut setup.shift_hz,
-                range: 0.0..=8.0,
+                range: limits::SHIFT_HZ,
                 default: Setup::default().shift_hz,
                 log: false,
                 accent: c.good,
@@ -681,6 +753,10 @@ impl View {
         let c = colors(ui);
         if let Some(error) = &self.error {
             ui.label(RichText::new(error).color(c.bad));
+        } else if let Some(note) = self.note.take_if(|note| note.until > Instant::now()) {
+            ui.label(RichText::new(&note.text).color(if note.bad { c.bad } else { c.muted }));
+            ui.ctx().request_repaint_after(note.until.saturating_duration_since(Instant::now()));
+            self.note = Some(note);
         } else if let Some(stream) = &self.stream {
             let Status { buffered_ms, glitches, load, .. } = self.status;
             let rate = stream.sample_rate as f32 / 1000.0;
@@ -755,6 +831,51 @@ mod tests {
         let ballad = presets().into_iter().find(|p| p.0 == "Ballad").unwrap().1;
         assert_eq!(ui.state().settings.params.sound, ballad);
         assert_eq!(ui.state().settings.params.setup.master_db, -11.0);
+    }
+
+    #[test]
+    fn a_loaded_sound_takes_over_but_leaves_the_pc_alone() {
+        let (mut ui, seen) = harness(view());
+        ui.get_by_label("Save").click();
+        ui.run();
+        ui.get_by_label("Load").click();
+        ui.run();
+        assert_eq!(*seen.borrow(), [Action::SaveSound, Action::LoadSound]);
+
+        let mine = Settings { theme: Theme::Light, input: Some("b".into()), advanced: true, ..Default::default() };
+        ui.state_mut().settings = mine.clone();
+        ui.state_mut().settings.params.bypass = true;
+        let mut sound = SoundFile { preset: "Rock".into(), params: Default::default() };
+        sound.params.sound.echo = 0.77;
+        sound.params.setup.key = Some(4);
+        sound.params.setup.mics[1].gain_db = 4.0;
+        let expected = sound.params;
+        // Saved in another room.
+        sound.params.setup.listening = Listening::Headphones;
+        sound.params.setup.mics = sound.params.setup.mics.map(|mic| ktv_dsp::MicParams { on: !mic.on, ..mic });
+        ui.state_mut().use_sound(sound.clone());
+        ui.run();
+        let now = &ui.state().settings;
+        assert_eq!((now.theme, &now.input, now.advanced, now.params.bypass), (mine.theme, &mine.input, true, true));
+        assert_eq!((now.params.sound, now.params.setup), (expected.sound, expected.setup));
+        assert_eq!(ui.state().sound().preset, "Rock");
+        ui.get_by_label("Undo changes");
+
+        // From a version with other presets.
+        ui.state_mut().use_sound(SoundFile { preset: "Opera".into(), ..sound });
+        assert_eq!(ui.state().settings.preset, "KTV Classic");
+    }
+
+    #[test]
+    fn a_note_makes_way_after_a_while() {
+        let (mut ui, _) = harness(view());
+        ui.state_mut().note("Saved \"Friday\".".into(), false);
+        ui.step();
+        ui.get_by_label("Saved \"Friday\".");
+        ui.state_mut().note.as_mut().unwrap().until = Instant::now();
+        ui.run();
+        assert!(ui.query_by_label("Saved \"Friday\".").is_none());
+        ui.get_by_label_contains("Turn your speakers down");
     }
 
     #[test]
@@ -881,7 +1002,7 @@ mod tests {
                 assert!(page.shrink(8.0).contains_rect(rect), "{size:?}, advanced {advanced}: '{label}' at {rect:?}");
                 rect
             };
-            for label in ["Volume", "Strength", "Pitch shift", "Room tone", "Refresh", "Mic 2 gain"] {
+            for label in ["Load", "Volume", "Strength", "Pitch shift", "Room tone", "Refresh", "Mic 2 gain"] {
                 place(label);
             }
             let message = ui.get_by_label_contains("Running at 48 kHz").rect();

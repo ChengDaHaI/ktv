@@ -6,6 +6,7 @@ use eframe::egui::{
     Align2, Color32, CursorIcon, EventFilter, FontId, Key, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, Ui,
     Vec2, Widget, WidgetInfo, lerp, pos2, remap_clamp, vec2,
 };
+use ktv_dsp::limits::{self, EQ_HZ, EQ_OCTAVES};
 use ktv_dsp::{EQ_BANDS, EQ_MAIN, Engine, VoiceEq};
 use std::f32::consts::TAU;
 use std::ops::RangeInclusive;
@@ -133,10 +134,7 @@ pub fn pitch(hz: f32) -> String {
     if hz < 999.5 { format!("{hz:.0} Hz") } else { format!("{} kHz", (hz / 100.0).round() / 10.0) }
 }
 
-const MAX_DB: f32 = 12.0;
-/// How far a band can be moved.
-pub const EQ_HZ: RangeInclusive<f32> = 50.0..=16_000.0;
-pub const EQ_OCTAVES: RangeInclusive<f32> = 0.2..=4.0;
+const MAX_DB: f32 = *limits::EQ_DB.end();
 
 /// The EQ curve over the live voice, with one handle per band.
 pub struct EqGraph<'a> {
