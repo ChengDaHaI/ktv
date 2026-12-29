@@ -6,6 +6,7 @@ members = ["crates/*"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
+license = "MIT"
 
 # Audio code is far too slow unoptimised, so debug builds optimise too.
 [profile.dev]

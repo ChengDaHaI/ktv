@@ -169,3 +169,7 @@ machines.
 - **Linux can't sing yet.** It builds there and passes its tests, but it still
   needs a live audio backend beside `wasapi.rs`, with the same two functions,
   `devices` and `run`.
+
+## License
+
+[MIT](LICENSE). Use it, change it and share it, as long as you keep the notice.

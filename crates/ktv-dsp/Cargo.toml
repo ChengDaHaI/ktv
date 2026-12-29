@@ -4,6 +4,7 @@ description = "Karaoke vocal effects engine. No OS or audio-driver dependencies.
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 realfft = "3.5"

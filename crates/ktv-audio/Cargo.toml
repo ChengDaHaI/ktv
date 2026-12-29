@@ -4,6 +4,7 @@ description = "Low-latency live audio for the karaoke engine."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 ktv-dsp = { path = "../ktv-dsp" }
