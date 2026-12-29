@@ -53,6 +53,9 @@ Every sound is a starting point. Drag any knob to make it yours.
 
 Press **Advanced** for a big equalizer with eight bands.
 
+> **Newer than 0.1.0:** the advanced mode and the live spectrum come with the next
+> release. Until then, [build it](#build-it) to try them.
+
 <picture>
 <source media="(prefers-color-scheme: light)" srcset="docs/advanced-light.png">
 <img src="docs/advanced.png" alt="The advanced mode, with a live voice spectrum and sparkles behind eight equalizer bands" width="900">
