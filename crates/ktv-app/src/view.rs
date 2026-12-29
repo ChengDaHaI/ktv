@@ -9,13 +9,15 @@ use ktv_audio::{Device, Devices, Status, Stream};
 use ktv_dsp::util::gain_to_db;
 use ktv_dsp::{EQ_BANDS, Listening, Setup, Sound, presets};
 
-/// Window size that shows everything without scrolling.
+/// Window size that shows everything at its normal size.
 const WINDOW: [f32; 2] = [1124.0, 580.0];
-/// What the advanced mode adds to the height. The big equalizer takes any room beyond that,
-/// and gives up to this much back when the screen is small.
+/// Everything shrinks along with the window, and text gets hard to read below this.
+pub const SMALLEST: [f32; 2] = [WINDOW[0] * 0.6, WINDOW[1] * 0.6];
+/// What the advanced mode adds to the height.
 const ADVANCED_HEIGHT: f32 = 278.0;
+/// Height of the big graph, which also takes any room to spare below.
 const BIG_GRAPH: f32 = 210.0;
-const BIG_GRAPH_SPARE: f32 = 70.0;
+const PAGE_MARGIN: f32 = 14.0;
 const CARD_HEIGHT: f32 = 236.0;
 const CARD_GAP: f32 = 10.0;
 const CARD_MARGIN: f32 = 12.0;
@@ -34,19 +36,29 @@ pub fn window(advanced: bool) -> [f32; 2] {
     [WINDOW[0], WINDOW[1] + if advanced { ADVANCED_HEIGHT } else { 0.0 }]
 }
 
+/// How much to enlarge everything so that it fills a window of this size without being cut off.
+pub fn zoom_for(size: egui::Vec2, advanced: bool) -> f32 {
+    let [width, height] = window(advanced);
+    (size.x / width).min(size.y / height).max(0.1)
+}
+
 /// Makes room for the big equalizer or takes it back, staying on the screen.
 fn resize_window(ctx: &egui::Context, advanced: bool) {
-    const TASKBAR: f32 = 48.0;
+    let taskbar = 48.0 / ctx.zoom_factor();
     let v = ctx.input(|i| i.viewport().clone());
     let (Some(inner), Some(outer), Some(screen)) = (v.inner_rect, v.outer_rect, v.monitor_size) else { return };
     if v.maximized == Some(true) || v.fullscreen == Some(true) {
         return;
     }
-    let grow = if advanced { ADVANCED_HEIGHT } else { -ADVANCED_HEIGHT };
     let frame = outer.height() - inner.height();
-    let height = (inner.height() + grow).min(screen.y - TASKBAR - frame).max(inner.height().min(WINDOW[1]));
+    let height = if advanced {
+        (inner.height() + ADVANCED_HEIGHT).min(screen.y - taskbar - frame)
+    } else {
+        // As tall as the width needs, since a small screen may have cut the big window short.
+        (inner.width() * WINDOW[1] / WINDOW[0]).min(inner.height())
+    };
     // Only the main screen's place is known. Elsewhere, the window stays where it is.
-    let over = outer.top() + height + frame - (screen.y - TASKBAR);
+    let over = outer.top() + height + frame - (screen.y - taskbar);
     if over > 0.0 && egui::Rect::from_min_size(egui::Pos2::ZERO, screen).contains(outer.center()) {
         let top = egui::pos2(outer.left(), (outer.top() - over).max(0.0));
         ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(top));
@@ -171,16 +183,17 @@ impl View {
     pub fn show(&mut self, ui: &mut Ui) -> Option<Action> {
         let c = colors(ui);
         let mut action = None;
-        egui::CentralPanel::default().frame(Frame::new().fill(c.page).inner_margin(14)).show(ui, |ui| {
-            let room = ui.available_height() + 28.0 - window(true)[1];
-            let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
-            egui::ScrollArea::both().scroll_bar_visibility(hidden).show(ui, |ui| {
+        egui::CentralPanel::default().frame(Frame::new().fill(c.page)).show(ui, |ui| {
+            let spare = ui.available_size() - egui::Vec2::from(window(self.settings.advanced));
+            let mut page = ui.max_rect().shrink(PAGE_MARGIN);
+            page.min.x += (spare.x * 0.5).max(0.0);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(page), |ui| {
                 action = self.top_bar(ui);
                 ui.add_space(2.0);
                 self.preset_row(ui);
                 ui.add_space(2.0);
                 if self.settings.advanced {
-                    self.equalizer(ui, BIG_GRAPH + room.max(-BIG_GRAPH_SPARE));
+                    self.equalizer(ui, BIG_GRAPH + spare.y.max(0.0));
                     ui.add_space(2.0);
                 }
                 ui.horizontal_top(|ui| {
@@ -822,25 +835,6 @@ mod tests {
     }
 
     #[test]
-    fn a_small_window_scrolls_without_showing_a_bar() {
-        let (mut ui, _) = harness(view());
-        ui.set_size(egui::vec2(700.0, 400.0));
-        ui.run();
-        let before = ui.get_by_label("Refresh").rect();
-        assert!(before.top() > 400.0, "nothing to scroll to");
-        ui.hover_at(egui::pos2(300.0, 200.0));
-        ui.event(egui::Event::MouseWheel {
-            unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -400.0),
-            phase: egui::TouchPhase::Move,
-            source: egui::MouseWheelSource::Wheel,
-            modifiers: egui::Modifiers::NONE,
-        });
-        ui.run();
-        assert!(ui.get_by_label("Refresh").rect().bottom() < 400.0);
-    }
-
-    #[test]
     fn the_light_theme_shows_everywhere_and_is_remembered() {
         let (mut ui, seen) = harness(view());
         assert!(ui.ctx.global_style().visuals.dark_mode);
@@ -867,21 +861,37 @@ mod tests {
     }
 
     #[test]
-    fn everything_fits_in_the_default_window() {
-        for advanced in [false, true] {
+    fn everything_fits_in_a_window_of_any_shape() {
+        // Normal, smallest, laptop, wide, tall and very large, in points before zooming.
+        let shapes = [None, Some(SMALLEST), Some([1536.0, 784.0]), Some([3440.0, 1400.0]), Some([900.0, 1500.0])];
+        for (shape, advanced) in shapes.into_iter().flat_map(|s| [(s, false), (s, true)]) {
             let mut view = view();
             view.stream = Some(stream());
             view.settings.advanced = advanced;
             let (mut ui, _) = harness(view);
+            let size = vec2(0.0, 0.0) + shape.unwrap_or(window(advanced)).into();
+            let zoom = zoom_for(size, advanced);
+            // The test harness adds a margin of its own around the page.
+            let margin = vec2(8.0, 8.0);
+            ui.set_size(size / zoom + margin * 2.0);
             ui.run();
-            let window = egui::Rect::from_min_size(egui::Pos2::ZERO, window(advanced).into());
-            for label in ["Effects on", "Volume", "Strength", "Pitch shift", "Room tone", "Refresh", "Mic 2 gain"] {
+            let page = egui::Rect::from_min_size(margin.to_pos2(), size / zoom);
+            let place = |label: &str| {
                 let rect = ui.get_by_label(label).rect();
-                assert!(window.contains_rect(rect), "'{label}' sits at {rect:?}, advanced: {advanced}");
+                assert!(page.shrink(8.0).contains_rect(rect), "{size:?}, advanced {advanced}: '{label}' at {rect:?}");
+                rect
+            };
+            for label in ["Volume", "Strength", "Pitch shift", "Room tone", "Refresh", "Mic 2 gain"] {
+                place(label);
             }
             let message = ui.get_by_label_contains("Running at 48 kHz").rect();
-            assert!(window.shrink(8.0).contains_rect(message), "the last line sits at {message:?}");
+            assert!(page.shrink(8.0).contains_rect(message), "{size:?}, advanced {advanced}: last line at {message:?}");
+            // Nothing leans to one side of a wide window.
+            let (left, right) = (place("Sound").left() - page.left(), page.right() - place("Effects on").right());
+            assert!((left - right).abs() < 2.0, "{size:?}: {left} on the left, {right} on the right");
         }
+        assert_eq!(zoom_for(window(false).into(), false), 1.0);
+        assert_eq!(zoom_for(egui::Vec2::from(window(true)) * 1.5, true), 1.5);
     }
 
     fn drag(ui: &mut Harness<View>, from: egui::Pos2, by: egui::Vec2) {

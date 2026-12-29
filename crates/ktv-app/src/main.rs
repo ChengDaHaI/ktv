@@ -9,7 +9,7 @@ mod widgets;
 
 use eframe::egui;
 use ktv_audio::{Config, Session};
-use ktv_dsp::Spectrum;
+use ktv_dsp::{Detail, Spectrum};
 use settings::Settings;
 use std::time::{Duration, Instant};
 use view::{Action, View};
@@ -29,11 +29,14 @@ struct App {
     last_frame: Instant,
     /// Pictures drawn, up to the one that repeats the title bar color.
     drawn: u8,
+    zoomed: bool,
 }
 
 impl App {
     fn new(ctx: &egui::Context, settings: Settings) -> Self {
         theme::apply(ctx, settings.theme);
+        // The window sets the zoom, so the usual shortcuts would only fight it.
+        ctx.options_mut(|options| options.zoom_with_keyboard = false);
         let mut view = View::new(settings.clone(), Default::default());
         match ktv_audio::devices() {
             Ok(devices) => view.devices = devices,
@@ -48,6 +51,20 @@ impl App {
             changed_at: Instant::now(),
             last_frame: Instant::now(),
             drawn: 0,
+            zoomed: false,
+        }
+    }
+
+    /// Makes everything grow and shrink with the window.
+    fn zoom_with_window(&mut self, ctx: &egui::Context) {
+        let now = ctx.zoom_factor();
+        let zoom = view::zoom_for(ctx.content_rect().size() * now, self.view.settings.advanced);
+        if (zoom / now - 1.0).abs() > 0.001 {
+            ctx.set_zoom_factor(zoom);
+            self.zoomed = true;
+        } else if std::mem::take(&mut self.zoomed) {
+            // The first picture after a change still assumes the old window size.
+            ctx.request_repaint();
         }
     }
 
@@ -80,7 +97,7 @@ impl App {
                 self.sent = settings.params;
                 self.view.stream = Some(session.stream.clone());
                 self.view.error = None;
-                self.spectrum = Some(Spectrum::new(session.stream.sample_rate as f32));
+                self.spectrum = Some(Spectrum::new(session.stream.sample_rate as f32, Detail::NORMAL));
                 self.session = Some(session);
             }
             Err(e) => self.view.error = Some(e),
@@ -126,6 +143,7 @@ impl eframe::App for App {
         let dt = self.last_frame.elapsed().as_secs_f32();
         self.last_frame = Instant::now();
         self.repeat_title_bar_color(ui.ctx());
+        self.zoom_with_window(ui.ctx());
         if let Some(session) = &self.session {
             let status = session.status();
             if let Some(reason) = session.failure() {
@@ -134,6 +152,8 @@ impl eframe::App for App {
             } else {
                 self.view.update_status(status, dt);
                 if let Some(spectrum) = &mut self.spectrum {
+                    let big = self.view.settings.advanced;
+                    spectrum.set_detail(if big { Detail::FINE } else { Detail::NORMAL });
                     spectrum.update(session.scope(), dt);
                     self.view.voice.update(spectrum.levels(), dt);
                 }
@@ -180,7 +200,7 @@ fn main() -> eframe::Result {
     let viewport = egui::ViewportBuilder::default()
         .with_title("KTV")
         .with_inner_size(view::window(settings.advanced))
-        .with_min_inner_size([720.0, 480.0]);
+        .with_min_inner_size(view::SMALLEST);
     let options = eframe::NativeOptions { viewport, ..Default::default() };
     eframe::run_native("KTV", options, Box::new(|cc| Ok(Box::new(App::new(&cc.egui_ctx, settings)))))
 }

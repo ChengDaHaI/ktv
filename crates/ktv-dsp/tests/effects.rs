@@ -1,7 +1,7 @@
 mod common;
 use common::*;
 use ktv_dsp::reverb::Reverb;
-use ktv_dsp::{EQ_BANDS, Engine, Params, Scope, Spectrum, main_bands, presets, spectrum};
+use ktv_dsp::{Detail, EQ_BANDS, Engine, Params, Scope, Spectrum, main_bands, presets, spectrum};
 
 fn tail(x: &[f32], secs: f32) -> &[f32] {
     &x[x.len() - (secs * SR) as usize..]
@@ -53,28 +53,50 @@ fn a_bell_goes_where_it_is_put_and_keeps_its_width() {
 
 #[test]
 fn the_spectrum_shows_the_voice_after_the_eq() {
-    let near = |levels: &[f32], hz: f32| {
-        let gap = |i: &usize| (spectrum::point_hz(*i as f32) - hz).abs();
-        levels[(0..levels.len()).min_by(|a, b| gap(a).total_cmp(&gap(b))).unwrap()]
+    for detail in [Detail::NORMAL, Detail::FINE] {
+        shows_the_voice_after_the_eq(detail);
+    }
+}
+
+fn shown_at(levels: &[f32], hz: f32) -> f32 {
+    let gap = |i: &usize| (spectrum::hz_at(*i as f32 / (levels.len() - 1) as f32) - hz).abs();
+    levels[(0..levels.len()).min_by(|a, b| gap(a).total_cmp(&gap(b))).unwrap()]
+}
+
+#[test]
+fn the_fine_spectrum_tells_close_notes_apart() {
+    let dip = |detail: Detail| {
+        let (scope, mut spectrum) = (Scope::default(), Spectrum::new(SR, detail));
+        for (a, b) in sine(100.0, 0.1, 0.5).iter().zip(sine(130.0, 0.1, 0.5)) {
+            scope.push(a + b);
+        }
+        (0..60).for_each(|_| spectrum.update(&scope, 0.016));
+        let at = |hz| shown_at(spectrum.levels(), hz);
+        at(100.0).min(at(130.0)) - at(115.0)
     };
+    let (normal, fine) = (dip(Detail::NORMAL), dip(Detail::FINE));
+    assert!(fine > 20.0 && fine > normal + 15.0, "dips by {fine} dB, and by {normal} dB without the detail");
+}
+
+fn shows_the_voice_after_the_eq(detail: Detail) {
     let (scope, mut p) = (Scope::default(), neutral());
     p.sound.eq[3].db = 6.0;
     let mut engine = Engine::new(SR, p);
     engine.show_on(scope.clone());
-    let mut spectrum = Spectrum::new(SR);
+    let mut spectrum = Spectrum::new(SR, detail);
     let mut watch = |engine: &mut Engine, x: &[f32]| {
         for block in x.chunks(800) {
             run(engine, block);
             spectrum.update(&scope, 800.0 / SR);
         }
-        *spectrum.levels()
+        spectrum.levels().to_vec()
     };
     // -20 dB in, plus the 6 dB boost.
     let levels = watch(&mut engine, &sine(1000.0, 0.1, 1.0));
-    let tone = near(&levels, 1000.0);
+    let tone = shown_at(&levels, 1000.0);
     assert!((tone + 14.0).abs() < 1.5, "1 kHz shows as {tone} dB");
     for hz in [100.0, 500.0, 2000.0, 8000.0] {
-        assert!(near(&levels, hz) < -80.0, "{hz} Hz shows as {} dB", near(&levels, hz));
+        assert!(shown_at(&levels, hz) < -80.0, "{hz} Hz shows as {} dB", shown_at(&levels, hz));
     }
     let quiet = watch(&mut engine, &vec![0.0; 2 * SR as usize]);
     assert!(quiet.iter().all(|db| *db < -110.0), "silence still shows");

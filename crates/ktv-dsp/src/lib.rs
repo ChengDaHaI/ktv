@@ -28,4 +28,4 @@ pub use engine::{Engine, Meters};
 pub use params::{
     EQ_BANDS, EQ_MAIN, EqBand, Listening, MIC_COUNT, MicParams, Params, Setup, Sound, VoiceEq, main_bands, presets,
 };
-pub use spectrum::{Scope, Spectrum};
+pub use spectrum::{Detail, Scope, Spectrum};

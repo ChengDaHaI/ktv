@@ -31,6 +31,8 @@ else, and KTV adds your voice on top with live echo, reverb and auto-tune.
 - ✨ **See your voice.** A live spectrum sparkles behind the equalizer, so you can
   shape your sound by eye while you sing.
 - 🌗 **Dark or light.** Pick the theme that suits the room.
+- 🔍 **Any size.** Stretch the window and everything grows with it, so you can read
+  it from across the room.
 - 📦 **One file.** Nothing to install, and no account. Your voice is never
   recorded and never leaves your PC.
 
@@ -53,8 +55,8 @@ Every sound is a starting point. Drag any knob to make it yours.
 
 Press **Advanced** for a big equalizer with eight bands.
 
-> **Newer than 0.1.0:** the advanced mode and the live spectrum come with the next
-> release. Until then, [build it](#build-it) to try them.
+> **Newer than 0.1.0:** the advanced mode, the live spectrum and the window that
+> zooms come with the next release. Until then, [build it](#build-it) to try them.
 
 <picture>
 <source media="(prefers-color-scheme: light)" srcset="docs/advanced-light.png">
