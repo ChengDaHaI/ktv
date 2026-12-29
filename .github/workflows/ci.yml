@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push replaces a run that is still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+# Do not set RUSTFLAGS here. It would replace the flags in .cargo/config.toml,
+# and the programs would then need the Visual C++ runtime installed.
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.101"
+
+jobs:
+  windows:
+    name: Windows ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: windows-latest, machine: "8664" }
+          - { arch: arm64, runner: windows-11-arm, machine: aa64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust
+        run: |
+          rustup toolchain install $RUST_VERSION --profile minimal --component clippy --no-self-update
+          rustup default $RUST_VERSION
+          rustc -vV
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Lint
+        if: matrix.arch == 'x64'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace --release
+      - name: Build
+        run: cargo build --locked --workspace --release
+      - name: Check the programs
+        run: |
+          mkdir programs
+          for name in ktv ktv-cli; do
+            exe=target/release/$name.exe
+            header=$(od -An -tu4 -j60 -N4 "$exe")
+            machine=$(od -An -tx2 -j$((header + 4)) -N2 "$exe" | tr -d ' ')
+            echo "$name.exe: machine $machine, $(stat -c %s "$exe") bytes"
+            test "$machine" = "${{ matrix.machine }}"
+            if grep -qai 'vcruntime140.dll' "$exe"; then
+              echo "$name.exe would need the Visual C++ runtime installed"; exit 1
+            fi
+            cp "$exe" programs/
+          done
+          programs/ktv-cli.exe presets
+          programs/ktv-cli.exe bench
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ktv-windows-${{ matrix.arch }}
+          path: programs
+          if-no-files-found: error
+          retention-days: 14
+
+  # The tests here also have overflow checks on.
+  linux:
+    name: Linux
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Rust and the font library
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev pkg-config
+          rustup toolchain install $RUST_VERSION --profile minimal --component clippy,rustfmt --no-self-update
+          rustup default $RUST_VERSION
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Formatting
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace

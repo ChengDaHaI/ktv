@@ -1,0 +1,26 @@
+[package]
+name = "ktv-app"
+description = "Karaoke vocal effects for live singing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "ktv"
+path = "src/main.rs"
+
+[dependencies]
+ktv-audio = { path = "../ktv-audio" }
+ktv-dsp = { path = "../ktv-dsp" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# Windows draws with Direct3D, because many ARM laptops have no proper OpenGL driver.
+[target.'cfg(windows)'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "system_fonts", "wgpu"] }
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.38", default-features = false }

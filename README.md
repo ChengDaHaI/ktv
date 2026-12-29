@@ -1,0 +1,145 @@
+<div align="center">
+
+# 🎤 KTV
+
+**Turn your PC into a karaoke room.**
+
+Play a song in any app. Grab a mic. Sound fantastic.
+
+[![CI](https://github.com/zhengnanli/ktv/actions/workflows/ci.yml/badge.svg)](https://github.com/zhengnanli/ktv/actions/workflows/ci.yml)
+
+<picture>
+<source media="(prefers-color-scheme: light)" srcset="docs/window-light.png">
+<img src="docs/window.png" alt="The KTV window, with two mics on and the Auto-Tune sound picked" width="900">
+</picture>
+
+</div>
+
+You know that karaoke-room sound, where the echo makes everyone a little bit
+better than they are? That's KTV. Put a song on in YouTube, Spotify or anything
+else, and KTV adds your voice on top with live echo, reverb and auto-tune.
+
+## Why you'll like it
+
+- 🎶 **Your music, your app.** No song library and no subscription. If your PC
+  can play it, you can sing over it.
+- 🤖 **Auto-tune.** A gentle nudge into key, or the full robot.
+- 👯 **Made for duets.** Two mics, each with its own volume and its own tuning.
+- 🔇 **Fights the screech.** Singing through speakers? The feedback guard listens
+  for howling and cuts it.
+- ⚡ **Quick.** About 17 ms of buffering, so your voice keeps up with you.
+- 🌗 **Dark or light.** Pick the theme that suits the room.
+- 📦 **One file.** Nothing to install, and no account. Your voice is never
+  recorded and never leaves your PC.
+
+## Pick a sound
+
+| Sound | What you get |
+| --- | --- |
+| **KTV Classic** | The karaoke room: bouncy echo, warm reverb |
+| **Ballad** | Long echoes and a deep, slow reverb for the big notes |
+| **Pop** | Bright, close and polished |
+| **Rock** | Loud, steady and up front, with a quick slap of echo |
+| **Concert Hall** | Nearly four seconds of reverb. Bow afterwards. |
+| **Auto-Tune** | Full robot |
+| **Host / Speech** | Clear and dry, for talking between songs |
+| **Natural** | Just you, in a nicer room |
+
+Every sound is a starting point. Drag any knob to make it yours.
+
+## Start singing
+
+1. **[Download it](https://github.com/zhengnanli/ktv/releases/latest).** Take the
+   `x64` file for an Intel or AMD PC, or `arm64` for a Windows on ARM PC. You can
+   also [build it](#build-it).
+2. **Turn your speakers down.** Really.
+3. Open the file and press **Start**.
+4. Play a song, pick a sound, and bring the volume up slowly.
+
+The program isn't signed, so Windows may warn you the first time you open it.
+
+### Get the best out of it
+
+- **Hearing yourself twice?** Turn off **direct monitoring** on your audio
+  interface.
+- **Speakers or Headphones?** Pick the one you're using. Speakers turns on the
+  feedback guard. Headphones leaves your pitch untouched.
+- **Auto-tune picking wrong notes?** Set the **Song key**. With **Any note**, it
+  moves you to the nearest semitone, which may not be in the song.
+- **Want just a little help?** Turn up **Strength** on any sound. Low settings
+  keep your vibrato.
+- **Two singers?** Mic 1 and Mic 2 are the first two inputs of your interface.
+- **Knobs:** drag up or down, hold Shift for fine steps, double-click to reset.
+
+## Under the hood
+
+It's all Rust, with the effects written from scratch.
+
+```mermaid
+flowchart LR
+    M1([Mic 1]) --> S1["Low cut · howl notches · gate<br>auto-tune · compressor · EQ"]
+    M2([Mic 2]) --> S2["The same again"]
+    S1 --> F["Feedback shift"]
+    S2 --> F
+    F --> Dry --> L[Limiter]
+    F --> Echo --> L
+    F --> Reverb --> L
+    L --> O([Speakers])
+```
+
+| | Measured | How |
+| --- | --- | --- |
+| Buffering | 17 ms | One USB interface at 48 kHz. The converters add a little more. |
+| Processor time | Under 3% of what's available | Two mics with every effect on, on one desktop PC |
+| Tuning | Within 0.1 cents of the note | Steady computer-made vowels |
+| Feedback guard | 6 to 8 dB more volume before howling | Three simulated rooms |
+
+### Build it
+
+You need Rust 1.95 or newer and, on Windows, the Visual Studio C++ Build Tools.
+
+```
+cargo build --release
+cargo test --workspace
+```
+
+The programs land in `target/release`. Each is a single file for 64-bit
+Windows 10 or 11.
+
+<details>
+<summary>Windows on ARM, and other build notes</summary>
+
+To build the ARM version on an Intel or AMD PC, add "MSVC ARM64 build tools" in
+the Visual Studio Installer, then:
+
+```
+rustup target add aarch64-pc-windows-msvc
+cargo build --release --target aarch64-pc-windows-msvc
+```
+
+If Windows reports `LNK1104`, the project folder's path is too long. Move the
+project, or set `CARGO_TARGET_DIR` to a short folder.
+
+</details>
+
+### Find your way around
+
+| Folder | What it holds |
+| --- | --- |
+| `crates/ktv-dsp` | The effects. No operating system code. |
+| `crates/ktv-audio` | Live audio. `wasapi.rs` is the only Windows-specific file. |
+| `crates/ktv-app` | The control window. |
+| `crates/ktv-cli` | A command-line tool: `devices`, `presets`, `render`, `live` and `bench`. |
+
+Every code push is tested on GitHub's Windows (Intel/AMD and ARM) and Linux
+machines.
+
+## Good to know
+
+- **It can't change the song's key.** The music never passes through KTV.
+- **Use one interface for the mic and the speakers.** With two separate devices,
+  KTV corrects for their clocks drifting apart, but that has only been simulated.
+- **ARM is new.** It builds, but nobody has run it on an ARM PC yet.
+- **Linux can't sing yet.** It builds there and passes its tests, but it still
+  needs a live audio backend beside `wasapi.rs`, with the same two functions,
+  `devices` and `run`.

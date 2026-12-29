@@ -1,0 +1,11 @@
+[package]
+name = "ktv-cli"
+description = "Command-line access to the karaoke engine, for testing and offline use."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+hound = "3.5"
+ktv-audio = { path = "../ktv-audio" }
+ktv-dsp = { path = "../ktv-dsp" }

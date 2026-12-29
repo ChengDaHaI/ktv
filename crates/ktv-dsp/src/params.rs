@@ -1,0 +1,225 @@
+//! Everything the user can adjust, and the built-in presets.
+
+use serde::{Deserialize, Serialize};
+
+pub const MIC_COUNT: usize = 2;
+/// Centre frequencies of the voice EQ, in hertz. The outer two are shelves.
+pub const EQ_BANDS: [f32; 5] = [100.0, 250.0, 1000.0, 3500.0, 10_000.0];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Listening {
+    /// The mics can hear the output, so the feedback guard runs.
+    Speakers,
+    /// No feedback path, so the voice skips the guard.
+    Headphones,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MicParams {
+    pub on: bool,
+    pub gain_db: f32,
+}
+
+impl Default for MicParams {
+    fn default() -> Self {
+        Self { on: true, gain_db: 0.0 }
+    }
+}
+
+/// Settings tied to the room and the gear. Presets leave these alone.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Setup {
+    pub mics: [MicParams; MIC_COUNT],
+    pub listening: Listening,
+    pub auto_notch: bool,
+    /// Upward shift that delays howl, in hertz. 0 is off.
+    pub shift_hz: f32,
+    pub master_db: f32,
+    /// Key of the song for auto-tune: 0 is C, 11 is B. `None` allows every note.
+    pub key: Option<u8>,
+    pub minor: bool,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            mics: [MicParams::default(), MicParams { on: false, gain_db: 0.0 }],
+            listening: Listening::Speakers,
+            auto_notch: true,
+            shift_hz: 3.0,
+            master_db: -6.0,
+            key: None,
+            minor: false,
+        }
+    }
+}
+
+/// The vocal sound. A preset is one of these.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sound {
+    pub low_cut_hz: f32,
+    pub gate: bool,
+    pub gate_db: f32,
+    /// Auto-tune strength from 0 (off) to 1 (robotic).
+    pub tune: f32,
+    /// 0 to 1.
+    pub compress: f32,
+    pub eq_db: [f32; EQ_BANDS.len()],
+    /// Levels run from 0 to 1.
+    pub voice: f32,
+    pub echo: f32,
+    pub echo_time_ms: f32,
+    /// How much of each repeat feeds the next, 0 to 0.9.
+    pub echo_repeat: f32,
+    pub echo_tone_hz: f32,
+    pub reverb: f32,
+    pub reverb_time_s: f32,
+    pub reverb_pre_ms: f32,
+    pub reverb_tone_hz: f32,
+}
+
+impl Default for Sound {
+    fn default() -> Self {
+        presets()[0].1
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Params {
+    pub setup: Setup,
+    pub sound: Sound,
+    /// Plain voice for comparison. The low cut, feedback guard and limiter stay on.
+    #[serde(skip)]
+    pub bypass: bool,
+}
+
+/// Built-in sounds. The first is the default.
+pub fn presets() -> [(&'static str, Sound); 8] {
+    let classic = Sound {
+        low_cut_hz: 100.0,
+        gate: true,
+        gate_db: -50.0,
+        tune: 0.0,
+        compress: 0.45,
+        eq_db: [0.0, -2.0, 0.0, 2.0, 2.0],
+        voice: 1.0,
+        echo: 0.45,
+        echo_time_ms: 210.0,
+        echo_repeat: 0.42,
+        echo_tone_hz: 4500.0,
+        reverb: 0.45,
+        reverb_time_s: 1.8,
+        reverb_pre_ms: 25.0,
+        reverb_tone_hz: 6000.0,
+    };
+    [
+        ("KTV Classic", classic),
+        (
+            "Ballad",
+            Sound {
+                compress: 0.5,
+                eq_db: [0.0, -2.5, -1.0, 2.0, 3.5],
+                echo: 0.4,
+                echo_time_ms: 340.0,
+                echo_repeat: 0.35,
+                echo_tone_hz: 3500.0,
+                reverb: 0.6,
+                reverb_time_s: 2.8,
+                reverb_pre_ms: 40.0,
+                ..classic
+            },
+        ),
+        (
+            "Pop",
+            Sound {
+                low_cut_hz: 120.0,
+                compress: 0.6,
+                eq_db: [-1.0, -3.0, 0.0, 3.0, 4.0],
+                echo: 0.32,
+                echo_time_ms: 160.0,
+                echo_repeat: 0.25,
+                echo_tone_hz: 6000.0,
+                reverb: 0.38,
+                reverb_time_s: 1.3,
+                reverb_pre_ms: 15.0,
+                reverb_tone_hz: 8000.0,
+                ..classic
+            },
+        ),
+        (
+            "Rock",
+            Sound {
+                low_cut_hz: 120.0,
+                compress: 0.75,
+                eq_db: [0.0, 0.0, 1.5, 4.0, 1.0],
+                echo: 0.42,
+                echo_time_ms: 110.0,
+                echo_repeat: 0.15,
+                echo_tone_hz: 5000.0,
+                reverb: 0.3,
+                reverb_time_s: 0.9,
+                reverb_pre_ms: 5.0,
+                ..classic
+            },
+        ),
+        (
+            "Concert Hall",
+            Sound {
+                echo: 0.3,
+                echo_time_ms: 280.0,
+                echo_repeat: 0.3,
+                reverb: 0.72,
+                reverb_time_s: 3.8,
+                reverb_pre_ms: 55.0,
+                reverb_tone_hz: 5000.0,
+                ..classic
+            },
+        ),
+        (
+            "Auto-Tune",
+            Sound {
+                low_cut_hz: 120.0,
+                tune: 1.0,
+                compress: 0.65,
+                eq_db: [-1.0, -3.0, 0.0, 3.0, 4.0],
+                echo: 0.35,
+                echo_time_ms: 250.0,
+                echo_repeat: 0.3,
+                echo_tone_hz: 6000.0,
+                reverb: 0.4,
+                reverb_time_s: 1.6,
+                reverb_tone_hz: 8000.0,
+                ..classic
+            },
+        ),
+        (
+            "Host / Speech",
+            Sound {
+                low_cut_hz: 130.0,
+                compress: 0.6,
+                eq_db: [-2.0, -2.0, 0.0, 3.0, 1.0],
+                echo: 0.0,
+                reverb: 0.15,
+                reverb_time_s: 0.6,
+                reverb_pre_ms: 0.0,
+                ..classic
+            },
+        ),
+        (
+            "Natural",
+            Sound {
+                compress: 0.25,
+                eq_db: [0.0; EQ_BANDS.len()],
+                echo: 0.0,
+                reverb: 0.3,
+                reverb_time_s: 1.0,
+                reverb_pre_ms: 10.0,
+                ..classic
+            },
+        ),
+    ]
+}

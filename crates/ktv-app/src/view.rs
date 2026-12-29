@@ -1,0 +1,755 @@
+//! The control panel. Knows nothing about devices or threads, so tests can drive it directly.
+
+use crate::settings::Settings;
+use crate::theme::{Theme, colors};
+use crate::widgets::{Knob, eq_graph, meter};
+use eframe::egui::{self, Button, Color32, ComboBox, Frame, Label, Layout, RichText, Ui, vec2};
+use ktv_audio::{Device, Devices, Status, Stream};
+use ktv_dsp::util::gain_to_db;
+use ktv_dsp::{Listening, Setup, Sound, presets};
+
+/// Window size that shows everything without scrolling.
+pub const WINDOW: [f32; 2] = [1124.0, 580.0];
+const CARD_HEIGHT: f32 = 236.0;
+const CARD_GAP: f32 = 10.0;
+const CARD_MARGIN: f32 = 12.0;
+const MIC_WIDTH: f32 = 176.0;
+const VOICE_WIDTH: f32 = 316.0;
+/// Two knobs side by side.
+const PAIR_WIDTH: f32 = 148.0;
+const ROW_WIDTH: f32 = MIC_WIDTH + VOICE_WIDTH + 3.0 * PAIR_WIDTH + 10.0 * CARD_MARGIN + 4.0 * CARD_GAP;
+const LINE_HEIGHT: f32 = 32.0;
+const TUNE_WIDTH: f32 = 500.0;
+const GUARD_WIDTH: f32 = ROW_WIDTH - TUNE_WIDTH - 4.0 * CARD_MARGIN - CARD_GAP;
+
+const NOTES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Start,
+    Stop,
+    /// The user picked other devices.
+    DevicesChanged,
+    RefreshDevices,
+}
+
+pub struct View {
+    pub settings: Settings,
+    pub devices: Devices,
+    pub stream: Option<Stream>,
+    pub status: Status,
+    pub error: Option<String>,
+    /// Meter positions in dB, which fall slowly so they can be read.
+    mic_db: [f32; 2],
+    out_db: [f32; 2],
+}
+
+fn percent(v: f32) -> String {
+    format!("{:.0}%", v * 100.0)
+}
+fn decibels(v: f32) -> String {
+    format!("{v:+.1} dB")
+}
+fn hertz(v: f32) -> String {
+    if v >= 1000.0 { format!("{:.1} kHz", v / 1000.0) } else { format!("{v:.0} Hz") }
+}
+fn shift(v: f32) -> String {
+    if v < 0.05 { "Off".into() } else { format!("+{v:.1} Hz") }
+}
+fn millis(v: f32) -> String {
+    format!("{v:.0} ms")
+}
+fn seconds(v: f32) -> String {
+    format!("{v:.1} s")
+}
+
+fn card<R>(ui: &mut Ui, width: f32, title: &str, accent: Color32, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let c = colors(ui);
+    Frame::new()
+        .fill(c.card)
+        .corner_radius(10)
+        .inner_margin(CARD_MARGIN)
+        .show(ui, |ui| {
+            ui.set_width(width);
+            ui.set_height(CARD_HEIGHT);
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.vertical(|ui| {
+                ui.label(RichText::new(title).size(15.0).strong().color(accent));
+                add(ui)
+            })
+            .inner
+        })
+        .inner
+}
+
+/// One of the two short cards along the bottom, laid out left to right.
+fn low_card(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    let c = colors(ui);
+    Frame::new().fill(c.card).corner_radius(10).inner_margin(CARD_MARGIN).show(ui, |ui| {
+        ui.set_width(width);
+        ui.set_height(Knob::SIZE[1]);
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.horizontal_top(add);
+    });
+}
+
+/// "A3", or "A3 +23 cents" when asked how far off it is.
+fn note_name(note: f32, with_cents: bool) -> String {
+    let near = note.round() as i32;
+    let name = format!("{}{}", NOTES[near.rem_euclid(12) as usize], near.div_euclid(12) - 1);
+    if with_cents { format!("{name} {:+.0} cents", (note - near as f32) * 100.0) } else { name }
+}
+
+fn choice(ui: &mut Ui, selected: bool, text: &str) -> bool {
+    ui.add(Button::selectable(selected, text).frame_when_inactive(true)).clicked()
+}
+
+impl View {
+    pub fn new(settings: Settings, devices: Devices) -> Self {
+        Self {
+            settings,
+            devices,
+            stream: None,
+            status: Status::default(),
+            error: None,
+            mic_db: [-60.0; 2],
+            out_db: [-60.0; 2],
+        }
+    }
+
+    /// Feeds new levels to the meters. `dt` is the time since the last call, in seconds.
+    pub fn update_status(&mut self, status: Status, dt: f32) {
+        let fall = |shown: &mut f32, peak: f32| *shown = gain_to_db(peak).max(*shown - 40.0 * dt).max(-60.0);
+        for (shown, mic) in self.mic_db.iter_mut().zip(&status.meters.mics) {
+            fall(shown, mic.peak);
+        }
+        for (shown, peak) in self.out_db.iter_mut().zip(status.meters.out_peak) {
+            fall(shown, peak);
+        }
+        self.status = status;
+    }
+
+    pub fn show(&mut self, ui: &mut Ui) -> Option<Action> {
+        let c = colors(ui);
+        let mut action = None;
+        egui::CentralPanel::default().frame(Frame::new().fill(c.page).inner_margin(14)).show(ui, |ui| {
+            let hidden = egui::scroll_area::ScrollBarVisibility::AlwaysHidden;
+            egui::ScrollArea::both().scroll_bar_visibility(hidden).show(ui, |ui| {
+                action = self.top_bar(ui);
+                ui.add_space(2.0);
+                self.preset_row(ui);
+                ui.add_space(2.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = CARD_GAP;
+                    self.mic_card(ui);
+                    self.voice_card(ui);
+                    self.echo_card(ui);
+                    self.reverb_card(ui);
+                    self.output_card(ui);
+                });
+                ui.add_space(2.0);
+                self.bottom_row(ui);
+                ui.add_space(2.0);
+                action = action.or(self.device_row(ui));
+                self.message_row(ui);
+            });
+        });
+        action
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui) -> Option<Action> {
+        let c = colors(ui);
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.set_min_height(LINE_HEIGHT);
+            ui.set_max_width(ROW_WIDTH);
+            ui.label(RichText::new("KTV").size(26.0).strong().color(c.voice));
+            ui.add_space(8.0);
+            let running = self.stream.is_some();
+            let (text, fill, next) =
+                if running { ("Stop", c.track, Action::Stop) } else { ("Start", c.voice, Action::Start) };
+            let color = if running { c.text } else { c.page };
+            let button = Button::new(RichText::new(text).size(16.0).strong().color(color)).fill(fill);
+            if ui.add(button.min_size(vec2(96.0, 34.0))).clicked() {
+                action = Some(next);
+            }
+            ui.add_space(12.0);
+            ui.label(RichText::new("Listening on").color(c.muted));
+            let listening = &mut self.settings.params.setup.listening;
+            for (value, name) in [(Listening::Speakers, "Speakers"), (Listening::Headphones, "Headphones")] {
+                if choice(ui, *listening == value, name) {
+                    *listening = value;
+                }
+            }
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                let bypass = &mut self.settings.params.bypass;
+                let name = if *bypass { "Effects off" } else { "Effects on" };
+                let button = Button::selectable(!*bypass, name).frame_when_inactive(true);
+                if ui.add(button).on_hover_text("Switch off to hear your plain voice for comparison").clicked() {
+                    *bypass = !*bypass;
+                }
+            });
+        });
+        action
+    }
+
+    fn preset_row(&mut self, ui: &mut Ui) {
+        let c = colors(ui);
+        ui.horizontal(|ui| {
+            ui.set_min_height(LINE_HEIGHT);
+            ui.label(RichText::new("Sound").color(c.muted));
+            for (name, sound) in presets() {
+                if choice(ui, self.settings.preset == name, name) {
+                    self.settings.preset = name.into();
+                    self.settings.params.sound = sound;
+                }
+            }
+            if self.base_sound() != self.settings.params.sound {
+                ui.label(RichText::new("Adjusted").color(c.muted));
+                if ui.button("Undo changes").clicked() {
+                    self.settings.params.sound = self.base_sound();
+                }
+            }
+        });
+    }
+
+    /// The preset as built in, which double-clicking a control returns to.
+    fn base_sound(&self) -> Sound {
+        let all = presets();
+        all.iter().find(|(name, _)| *name == self.settings.preset).unwrap_or(&all[0]).1
+    }
+
+    fn mic_card(&mut self, ui: &mut Ui) {
+        let c = colors(ui);
+        card(ui, MIC_WIDTH, "Microphones", c.voice, |ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            for i in 0..self.mic_db.len() {
+                let mic = &mut self.settings.params.setup.mics[i];
+                let name = format!("Mic {}", i + 1);
+                ui.horizontal_top(|ui| {
+                    ui.add_enabled(
+                        mic.on,
+                        Knob {
+                            label: if i == 0 { "Mic 1 gain" } else { "Mic 2 gain" },
+                            value: &mut mic.gain_db,
+                            range: -24.0..=24.0,
+                            default: 0.0,
+                            log: false,
+                            accent: c.voice,
+                            format: decibels,
+                        },
+                    );
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        ui.add_space(8.0);
+                        if choice(ui, mic.on, &format!("{name} {}", if mic.on { "on" } else { "off" })) {
+                            mic.on = !mic.on;
+                        }
+                        meter(ui, &name, self.mic_db[i], 96.0);
+                        let state = &self.status.meters.mics[i];
+                        if self.stream.is_some() && mic.on && self.settings.params.sound.gate && !state.gate_open {
+                            ui.label(RichText::new("Gate closed").size(12.0).color(c.muted));
+                        }
+                    });
+                });
+            }
+        });
+    }
+
+    fn voice_card(&mut self, ui: &mut Ui) {
+        let c = colors(ui);
+        let base = self.base_sound();
+        let sound = &mut self.settings.params.sound;
+        card(ui, VOICE_WIDTH, "Voice", c.voice, |ui| {
+            eq_graph(ui, &mut sound.eq_db, c.voice, VOICE_WIDTH, 118.0);
+            ui.horizontal(|ui| {
+                let knob = |label, value, range, default, log, format| Knob {
+                    label,
+                    value,
+                    range,
+                    default,
+                    log,
+                    accent: c.voice,
+                    format,
+                };
+                ui.add(knob("Low cut", &mut sound.low_cut_hz, 40.0..=300.0, base.low_cut_hz, true, hertz))
+                    .on_hover_text("Removes rumble and handling noise below this pitch");
+                ui.add(knob("Even out", &mut sound.compress, 0.0..=1.0, base.compress, false, percent))
+                    .on_hover_text("Brings quiet and loud singing closer together");
+                ui.add_enabled_ui(sound.gate, |ui| {
+                    ui.add(knob("Gate", &mut sound.gate_db, -70.0..=-20.0, base.gate_db, false, decibels))
+                        .on_hover_text("Mutes the mic below this level");
+                });
+                ui.vertical(|ui| {
+                    ui.add_space(18.0);
+                    ui.checkbox(&mut sound.gate, "Use gate");
+                });
+            });
+        });
+    }
+
+    fn echo_card(&mut self, ui: &mut Ui) {
+        let c = colors(ui);
+        let base = self.base_sound();
+        let sound = &mut self.settings.params.sound;
+        let knob = |label, value, range, default, log, format| Knob {
+            label,
+            value,
+            range,
+            default,
+            log,
+            accent: c.echo,
+            format,
+        };
+        card(ui, PAIR_WIDTH, "Echo", c.echo, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(knob("Echo level", &mut sound.echo, 0.0..=1.0, base.echo, false, percent));
+                ui.add(knob("Echo time", &mut sound.echo_time_ms, 40.0..=800.0, base.echo_time_ms, true, millis));
+            });
+            ui.horizontal(|ui| {
+                ui.add(knob("Repeats", &mut sound.echo_repeat, 0.0..=0.85, base.echo_repeat, false, percent));
+                let tone =
+                    knob("Echo tone", &mut sound.echo_tone_hz, 1000.0..=12_000.0, base.echo_tone_hz, true, hertz);
+                ui.add(tone).on_hover_text("Lower sounds darker and sits behind the voice");
+            });
+        });
+    }
+
+    fn reverb_card(&mut self, ui: &mut Ui) {
+        let c = colors(ui);
+        let base = self.base_sound();
+        let sound = &mut self.settings.params.sound;
+        let knob = |label, value, range, default, log, format| Knob {
+            label,
+            value,
+            range,
+            default,
+            log,
+            accent: c.reverb,
+            format,
+        };
+        card(ui, PAIR_WIDTH, "Reverb", c.reverb, |ui| {
+            ui.horizontal(|ui| {
+                ui.add(knob("Room level", &mut sound.reverb, 0.0..=1.0, base.reverb, false, percent));
+                ui.add(knob("Room size", &mut sound.reverb_time_s, 0.3..=6.0, base.reverb_time_s, true, seconds))
+                    .on_hover_text("How long the sound rings on");
+            });
+            ui.horizontal(|ui| {
+                ui.add(knob("Pre-delay", &mut sound.reverb_pre_ms, 0.0..=120.0, base.reverb_pre_ms, false, millis))
+                    .on_hover_text("A short wait before the reverb keeps words clear");
+                ui.add(knob(
+                    "Room tone",
+                    &mut sound.reverb_tone_hz,
+                    1500.0..=14_000.0,
+                    base.reverb_tone_hz,
+                    true,
+                    hertz,
+                ));
+            });
+        });
+    }
+
+    fn output_card(&mut self, ui: &mut Ui) {
+        let c = colors(ui);
+        let base = self.base_sound();
+        card(ui, PAIR_WIDTH, "Output", c.output, |ui| {
+            let params = &mut self.settings.params;
+            ui.horizontal(|ui| {
+                ui.add(Knob {
+                    label: "Dry voice",
+                    value: &mut params.sound.voice,
+                    range: 0.0..=1.0,
+                    default: base.voice,
+                    log: false,
+                    accent: c.output,
+                    format: percent,
+                });
+                ui.add(Knob {
+                    label: "Volume",
+                    value: &mut params.setup.master_db,
+                    range: -40.0..=12.0,
+                    default: Setup::default().master_db,
+                    log: false,
+                    accent: c.output,
+                    format: decibels,
+                });
+            });
+            meter(ui, "Left", self.out_db[0], PAIR_WIDTH);
+            meter(ui, "Right", self.out_db[1], PAIR_WIDTH);
+            if self.status.meters.limiter_db < -0.5 {
+                ui.label(RichText::new("Limiting: turn down").size(12.5).color(c.warn));
+            }
+        });
+    }
+
+    fn bottom_row(&mut self, ui: &mut Ui) {
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = CARD_GAP;
+            low_card(ui, TUNE_WIDTH, |ui| self.tune_card(ui));
+            low_card(ui, GUARD_WIDTH, |ui| self.guard_card(ui));
+        });
+    }
+
+    fn tune_card(&mut self, ui: &mut Ui) {
+        let c = colors(ui);
+        let base = self.base_sound();
+        ui.vertical(|ui| {
+            ui.set_width(TUNE_WIDTH - Knob::SIZE[0] - 8.0);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.label(RichText::new("Auto-tune").size(15.0).strong().color(c.tune));
+            let setup = &mut self.settings.params.setup;
+            ui.horizontal(|ui| {
+                ui.set_min_height(28.0);
+                let label = ui.label(RichText::new("Song key").color(c.muted));
+                let name = |key: Option<u8>| key.map_or("Any note", |k| NOTES[k as usize % 12]);
+                let menu = ComboBox::from_id_salt("key")
+                    .width(104.0)
+                    .height(430.0)
+                    .selected_text(name(setup.key))
+                    .show_ui(ui, |ui| {
+                        // Tight enough that every key shows without scrolling.
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        for key in std::iter::once(None).chain((0..12).map(Some)) {
+                            if choice(ui, setup.key == key, name(key)) {
+                                setup.key = key;
+                            }
+                        }
+                    });
+                menu.response.labelled_by(label.id);
+                ui.add_enabled_ui(setup.key.is_some(), |ui| {
+                    for (minor, name) in [(false, "Major"), (true, "Minor")] {
+                        if choice(ui, setup.minor == minor, name) {
+                            setup.minor = minor;
+                        }
+                    }
+                });
+            });
+            ui.label(RichText::new(self.tune_text()).color(c.muted));
+        });
+        ui.add(Knob {
+            label: "Strength",
+            value: &mut self.settings.params.sound.tune,
+            range: 0.0..=1.0,
+            default: base.tune,
+            log: false,
+            accent: c.tune,
+            format: |v| if v <= 0.005 { "Off".into() } else { percent(v) },
+        })
+        .on_hover_text("Low settings nudge you into tune. 100% gives the robotic effect.");
+    }
+
+    fn tune_text(&self) -> String {
+        let params = &self.settings.params;
+        if params.sound.tune <= 0.005 {
+            return "Off. Turn up Strength, or pick the Auto-Tune sound.".into();
+        }
+        let mics = self.status.meters.mics.iter().zip(&params.setup.mics).enumerate();
+        let heard: Vec<String> = mics
+            .filter(|(_, (_, mic))| mic.on)
+            .filter_map(|(i, (meters, _))| {
+                let note = meters.note?;
+                let (sung, target) = (note_name(note.sung, true), note_name(note.target, false));
+                Some(format!("Mic {}: {sung}, tuned to {target}", i + 1))
+            })
+            .collect();
+        if heard.is_empty() { "Waiting for a sung note.".into() } else { heard.join(".  ") }
+    }
+
+    fn guard_card(&mut self, ui: &mut Ui) {
+        let c = colors(ui);
+        let setup = &mut self.settings.params.setup;
+        let speakers = setup.listening == Listening::Speakers;
+        ui.vertical(|ui| {
+            ui.set_width(196.0);
+            ui.label(RichText::new("Feedback guard").size(15.0).strong().color(c.good));
+            ui.add_enabled(speakers, egui::Checkbox::new(&mut setup.auto_notch, "Cut howling automatically"));
+        });
+        ui.add_enabled(
+            speakers,
+            Knob {
+                label: "Pitch shift",
+                value: &mut setup.shift_hz,
+                range: 0.0..=8.0,
+                default: Setup::default().shift_hz,
+                log: false,
+                accent: c.good,
+                format: shift,
+            },
+        )
+        .on_hover_text(
+            "Raises the voice very slightly so howling takes longer to build. \
+             Higher holds back more, but sounds less in tune.",
+        );
+        ui.vertical(|ui| {
+            ui.add_space(22.0);
+            let notches = self.status.meters.mics.iter().flat_map(|m| m.notches).filter(|n| n.0 > 0.0);
+            let list: Vec<String> = notches.map(|(hz, db)| format!("{} {db:.0} dB", hertz(hz))).collect();
+            let text = if !speakers {
+                "Not needed with headphones.".into()
+            } else if self.stream.is_none() || list.is_empty() {
+                "No howling caught.".into()
+            } else {
+                format!("Cutting {}", list.join(", "))
+            };
+            ui.add(Label::new(RichText::new(text).color(c.muted)).wrap());
+        });
+    }
+
+    fn device_row(&mut self, ui: &mut Ui) -> Option<Action> {
+        let c = colors(ui);
+        let mut action = None;
+        ui.horizontal(|ui| {
+            ui.set_min_height(LINE_HEIGHT);
+            ui.set_max_width(ROW_WIDTH);
+            let mut pick = |ui: &mut Ui, title: &str, list: &[Device], chosen: &mut Option<String>| {
+                let label = ui.label(RichText::new(title).color(c.muted));
+                let default = list.iter().find(|d| d.is_default).map_or("none found", |d| &d.name);
+                let default = format!("System default ({default})");
+                let current = match chosen {
+                    None => default.clone(),
+                    Some(id) => list.iter().find(|d| d.id == *id).map_or("Not connected".into(), |d| d.name.clone()),
+                };
+                let menu = ComboBox::from_id_salt(title).width(290.0).selected_text(current).show_ui(ui, |ui| {
+                    let options = list.iter().map(|d| (Some(d.id.clone()), d.name.clone()));
+                    for (id, name) in std::iter::once((None, default)).chain(options) {
+                        if choice(ui, *chosen == id, &name) && *chosen != id {
+                            *chosen = id;
+                            action = Some(Action::DevicesChanged);
+                        }
+                    }
+                });
+                menu.response.labelled_by(label.id);
+            };
+            pick(ui, "Microphone", &self.devices.inputs, &mut self.settings.input);
+            pick(ui, "Speakers", &self.devices.outputs, &mut self.settings.output);
+            if ui.button("Refresh").on_hover_text("Look for devices again").clicked() {
+                action = Some(Action::RefreshDevices);
+            }
+            ui.with_layout(Layout::right_to_left(egui::Align::Center), |ui| {
+                for (theme, name) in [(Theme::Light, "Light"), (Theme::Dark, "Dark")] {
+                    if choice(ui, self.settings.theme == theme, name) {
+                        self.settings.theme = theme;
+                        ui.ctx().set_theme(theme);
+                    }
+                }
+                ui.label(RichText::new("Theme").color(c.muted));
+            });
+        });
+        action
+    }
+
+    fn message_row(&mut self, ui: &mut Ui) {
+        let c = colors(ui);
+        if let Some(error) = &self.error {
+            ui.label(RichText::new(error).color(c.bad));
+        } else if let Some(stream) = &self.stream {
+            let Status { buffered_ms, glitches, load, .. } = self.status;
+            let rate = stream.sample_rate as f32 / 1000.0;
+            let gaps = if glitches == 1 { "1 gap".into() } else { format!("{glitches} gaps") };
+            ui.label(
+                RichText::new(format!(
+                    "Running at {rate} kHz.  Buffer delay {buffered_ms:.0} ms.  Effects use {:.0}% of the time available.  {gaps} so far.",
+                    load * 100.0
+                ))
+                .color(c.muted),
+            );
+        } else if self.settings.params.setup.listening == Listening::Speakers {
+            ui.label(
+                RichText::new("Turn your speakers down before you press Start, then bring them up slowly.")
+                    .color(c.muted),
+            );
+        } else {
+            ui.label(RichText::new("Ready.").color(c.muted));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    type Seen = Rc<RefCell<Vec<Action>>>;
+
+    fn harness(view: View) -> (Harness<'static, View>, Seen) {
+        let seen = Seen::default();
+        let log = seen.clone();
+        let harness = Harness::builder().with_size(WINDOW).build_ui_state(
+            move |ui, view: &mut View| {
+                crate::theme::apply(ui.ctx(), view.settings.theme);
+                log.borrow_mut().extend(view.show(ui));
+            },
+            view,
+        );
+        (harness, seen)
+    }
+
+    fn device(id: &str, is_default: bool) -> Device {
+        Device { id: id.into(), name: format!("Device {id}"), is_default }
+    }
+
+    fn view() -> View {
+        let devices = Devices { inputs: vec![device("a", true), device("b", false)], outputs: vec![device("c", true)] };
+        View::new(Settings::default(), devices)
+    }
+
+    fn stream() -> Stream {
+        Stream {
+            input: "Mic".into(),
+            output: "Speakers".into(),
+            sample_rate: 48_000,
+            input_channels: 2,
+            input_period: 336,
+            output_period: 336,
+        }
+    }
+
+    #[test]
+    fn presets_change_the_sound_but_not_the_room_setup() {
+        let (mut ui, _) = harness(view());
+        ui.state_mut().settings.params.setup.master_db = -11.0;
+        ui.get_by_label("Ballad").click();
+        ui.run();
+        let ballad = presets().into_iter().find(|p| p.0 == "Ballad").unwrap().1;
+        assert_eq!(ui.state().settings.params.sound, ballad);
+        assert_eq!(ui.state().settings.params.setup.master_db, -11.0);
+    }
+
+    #[test]
+    fn effects_button_shows_the_current_state() {
+        let (mut ui, _) = harness(view());
+        for (name, on) in [("Effects on", true), ("Effects off", false), ("Effects on", true)] {
+            assert_eq!(ui.state().settings.params.bypass, !on);
+            let button = ui.get_by_label(name);
+            assert_eq!(button.accesskit_node().toggled(), Some(egui::accesskit::Toggled::from(on)), "{name}");
+            button.click();
+            ui.run();
+        }
+    }
+
+    #[test]
+    fn start_becomes_stop_while_running() {
+        let (mut ui, seen) = harness(view());
+        ui.get_by_label("Start").click();
+        ui.run();
+        assert_eq!(*seen.borrow(), [Action::Start]);
+        ui.state_mut().stream = Some(stream());
+        ui.run();
+        ui.get_by_label("Stop").click();
+        ui.run();
+        assert_eq!(*seen.borrow(), [Action::Start, Action::Stop]);
+    }
+
+    #[test]
+    fn knobs_answer_to_the_keyboard_and_undo_restores_the_preset() {
+        let (mut ui, _) = harness(view());
+        let before = ui.state().settings.params.sound;
+        ui.get_by_label("Echo level").focus();
+        ui.run();
+        for _ in 0..5 {
+            ui.key_press(egui::Key::ArrowUp);
+            ui.run();
+        }
+        let raised = ui.state().settings.params.sound.echo;
+        assert!((raised - before.echo - 0.1).abs() < 0.001, "went from {} to {raised}", before.echo);
+        ui.get_by_label("Undo changes").click();
+        ui.run();
+        assert_eq!(ui.state().settings.params.sound, before);
+    }
+
+    #[test]
+    fn headphones_turn_the_guard_controls_off() {
+        let (mut ui, _) = harness(view());
+        ui.get_by_label("Headphones").click();
+        ui.run();
+        assert_eq!(ui.state().settings.params.setup.listening, Listening::Headphones);
+        ui.get_by_label("Not needed with headphones.");
+        assert!(ui.get_by_label("Cut howling automatically").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn auto_tune_takes_a_key_and_shows_what_it_hears() {
+        let (mut ui, _) = harness(view());
+        ui.get_by_label("Off. Turn up Strength, or pick the Auto-Tune sound.");
+        ui.get_by_label("Auto-Tune").click();
+        ui.run();
+        ui.get_by_label("Waiting for a sung note.");
+        assert!(ui.get_by_label("Minor").accesskit_node().is_disabled());
+        ui.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Song key").click();
+        ui.run();
+        ui.get_by_label("Bb").click();
+        ui.run();
+        ui.get_by_label("Minor").click();
+        ui.run();
+        assert_eq!((ui.state().settings.params.setup.key, ui.state().settings.params.setup.minor), (Some(10), true));
+        ui.state_mut().status.meters.mics[0].note = Some(ktv_dsp::tune::Note { sung: 57.23, target: 58.0 });
+        ui.run();
+        ui.get_by_label("Mic 1: A3 +23 cents, tuned to Bb3");
+        // The key belongs to the song, so changing the sound keeps it.
+        ui.get_by_label("Ballad").click();
+        ui.run();
+        assert_eq!(ui.state().settings.params.setup.key, Some(10));
+        assert_eq!(ui.state().settings.params.sound.tune, 0.0);
+    }
+
+    #[test]
+    fn a_small_window_scrolls_without_showing_a_bar() {
+        let (mut ui, _) = harness(view());
+        ui.set_size(egui::vec2(700.0, 400.0));
+        ui.run();
+        let before = ui.get_by_label("Refresh").rect();
+        assert!(before.top() > 400.0, "nothing to scroll to");
+        ui.hover_at(egui::pos2(300.0, 200.0));
+        ui.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        });
+        ui.run();
+        assert!(ui.get_by_label("Refresh").rect().bottom() < 400.0);
+    }
+
+    #[test]
+    fn the_light_theme_shows_everywhere_and_is_remembered() {
+        let (mut ui, seen) = harness(view());
+        assert!(ui.ctx.global_style().visuals.dark_mode);
+        ui.get_by_label("Light").click();
+        ui.run();
+        assert_eq!(ui.state().settings.theme, Theme::Light);
+        assert!(!ui.ctx.global_style().visuals.dark_mode);
+        ui.get_by_label("Dark").click();
+        ui.run();
+        assert_eq!(ui.state().settings.theme, Theme::Dark);
+        assert!(ui.ctx.global_style().visuals.dark_mode);
+        assert!(seen.borrow().is_empty(), "changing the look must not touch the sound");
+    }
+
+    #[test]
+    fn picking_a_device_is_reported_once() {
+        let (mut ui, seen) = harness(view());
+        ui.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Microphone").click();
+        ui.run();
+        ui.get_by_label("Device b").click();
+        ui.run();
+        assert_eq!(ui.state().settings.input.as_deref(), Some("b"));
+        assert_eq!(*seen.borrow(), [Action::DevicesChanged]);
+    }
+
+    #[test]
+    fn everything_fits_in_the_default_window() {
+        let mut view = view();
+        view.stream = Some(stream());
+        let (mut ui, _) = harness(view);
+        ui.run();
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, WINDOW.into());
+        for label in ["Effects on", "Volume", "Strength", "Pitch shift", "Room tone", "Refresh", "Mic 2 gain"] {
+            let rect = ui.get_by_label(label).rect();
+            assert!(window.contains_rect(rect), "'{label}' sits at {rect:?}");
+        }
+    }
+}

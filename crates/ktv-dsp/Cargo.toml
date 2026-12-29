@@ -1,0 +1,10 @@
+[package]
+name = "ktv-dsp"
+description = "Karaoke vocal effects engine. No OS or audio-driver dependencies."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+realfft = "3.5"
+serde = { version = "1", features = ["derive"] }

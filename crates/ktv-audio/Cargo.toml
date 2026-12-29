@@ -1,0 +1,14 @@
+[package]
+name = "ktv-audio"
+description = "Low-latency live audio for the karaoke engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ktv-dsp = { path = "../ktv-dsp" }
+
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.29"
+windows-core = "0.101"
+windows-sys = { version = "0.61", features = ["Win32_System_Threading"] }

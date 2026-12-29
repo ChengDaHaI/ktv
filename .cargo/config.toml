@@ -1,0 +1,4 @@
+# Builds the Microsoft C runtime into the programs, so they run on a PC that
+# has never had the Visual C++ redistributable installed.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
