@@ -78,7 +78,8 @@ jobs:
   # The tests here also have overflow checks on.
   linux:
     name: Linux
-    runs-on: ubuntu-latest
+    # A program built here also starts on newer systems, but not on older ones.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -96,3 +97,19 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --workspace
+      - name: Build
+        run: cargo build --locked --workspace --release
+      - name: Check the programs
+        run: |
+          mkdir programs
+          cp target/release/ktv target/release/ktv-cli programs/
+          file programs/*
+          if ldd programs/* | grep 'not found'; then exit 1; fi
+          programs/ktv-cli presets
+          programs/ktv-cli bench
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ktv-linux-x64
+          path: programs
+          if-no-files-found: error
+          retention-days: 14
