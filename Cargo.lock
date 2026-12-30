@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "ktv-app"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ashpd",
  "eframe",
@@ -1785,7 +1785,7 @@ dependencies = [
 
 [[package]]
 name = "ktv-audio"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "ktv-dsp",
  "pipewire",
@@ -1797,7 +1797,7 @@ dependencies = [
 
 [[package]]
 name = "ktv-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hound",
  "ktv-audio",
@@ -1806,7 +1806,7 @@ dependencies = [
 
 [[package]]
 name = "ktv-dsp"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "realfft",
  "serde",

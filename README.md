@@ -78,8 +78,9 @@ make it.
 
 ## Start singing
 
-1. **[Download it](https://github.com/zhengnanli/ktv/releases/latest).** Take the
-   `x64` file for an Intel or AMD PC, or `arm64` for a Windows on ARM PC. On Linux,
+1. **[Download it](https://github.com/zhengnanli/ktv/releases/latest).** On Windows,
+   take the `x64` file for an Intel or AMD PC, or `arm64` for a Windows on ARM PC.
+   On Linux, take the `linux-x64` file and unpack it. You can also
    [build it](#build-it).
 2. **Turn your speakers down.** Really.
 3. Open the file and press **Start**.
@@ -182,7 +183,8 @@ machines.
 - **ARM is new.** Its tests pass on a real ARM machine, but nobody has sung through
   it on an ARM PC yet.
 - **Linux is new.** It has run on real mics and speakers with the sound muted, but
-  nobody has sung through it on Linux yet.
+  nobody has sung through it on Linux yet. The download needs Ubuntu 24.04, Debian 13,
+  Fedora 40 or anything newer. On an older system, [build it](#build-it).
 - **Linux needs two services** that most desktops already have: PipeWire for the
   sound, and `xdg-desktop-portal` for the **Save** and **Load** dialogs.
 - **Crackles on Linux?** Start it with `PIPEWIRE_LATENCY=512/48000 ktv`. A larger
