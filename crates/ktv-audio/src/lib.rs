@@ -3,28 +3,13 @@
 //! Each operating system gets one backend module with two functions, `devices`
 //! and `run`. Everything else in the project is portable.
 
-// Only the Windows backend uses the shared parts so far. Remove this with the next one.
-#![cfg_attr(not(windows), allow(dead_code))]
-
+// PipeWire does this job itself, so on Linux only the tests use it.
+#[cfg(any(windows, test))]
 mod cushion;
 
-#[cfg(windows)]
-#[path = "wasapi.rs"]
+#[cfg_attr(windows, path = "wasapi.rs")]
+#[cfg_attr(not(windows), path = "pipewire.rs")]
 mod backend;
-
-/// Placeholder so the rest of the project builds before the Linux backend exists.
-#[cfg(not(windows))]
-mod backend {
-    use super::*;
-
-    pub fn devices() -> Result<Devices, String> {
-        Ok(Devices::default())
-    }
-
-    pub fn run(_: &Config, _: &Shared, _: impl FnOnce(Stream)) -> Result<(), String> {
-        Err("Live audio is not available on this system yet.".into())
-    }
-}
 
 use ktv_dsp::{Engine, Meters, Params, Scope};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};

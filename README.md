@@ -79,8 +79,8 @@ make it.
 ## Start singing
 
 1. **[Download it](https://github.com/zhengnanli/ktv/releases/latest).** Take the
-   `x64` file for an Intel or AMD PC, or `arm64` for a Windows on ARM PC. You can
-   also [build it](#build-it).
+   `x64` file for an Intel or AMD PC, or `arm64` for a Windows on ARM PC. On Linux,
+   [build it](#build-it).
 2. **Turn your speakers down.** Really.
 3. Open the file and press **Start**.
 4. Play a song, pick a sound, and bring the volume up slowly.
@@ -97,7 +97,9 @@ The program isn't signed, so Windows may warn you the first time you open it.
   moves you to the nearest semitone, which may not be in the song.
 - **Want just a little help?** Turn up **Strength** on any sound. Low settings
   keep your vibrato.
-- **Two singers?** Mic 1 and Mic 2 are the first two inputs of your interface.
+- **Two singers?** Mic 1 and Mic 2 are the first two inputs of your interface. If
+  Linux lists them as two microphones, set the interface to the **Pro Audio** profile
+  in your sound settings, so that they become one.
 - **Knobs:** drag up or down, hold Shift for fine steps, double-click to reset.
 
 ## Under the hood
@@ -118,7 +120,8 @@ flowchart LR
 
 | | Measured | How |
 | --- | --- | --- |
-| Buffering | 17 ms | One USB interface at 48 kHz. The converters add a little more. |
+| Buffering, Windows | 17 ms | One USB interface at 48 kHz. The converters add a little more. |
+| Buffering, Linux | 13 to 16 ms | One USB display at 48 kHz. The USB driver held about 14 ms more. |
 | Processor time | About 3% of what's available | Two mics with every effect on, on one desktop PC |
 | Tuning | Within 0.1 cents of the note | Steady computer-made vowels |
 | Feedback guard | 6 to 8 dB more volume before howling | Three simulated rooms |
@@ -126,14 +129,22 @@ flowchart LR
 ### Build it
 
 You need Rust 1.95 or newer and, on Windows, the Visual Studio C++ Build Tools.
+On Linux, install these first:
+
+```
+sudo apt install gcc libpipewire-0.3-dev libclang-dev libfontconfig1-dev pkg-config   # Ubuntu, Debian
+sudo pacman -S --needed base-devel pipewire clang fontconfig                          # Arch
+```
+
+Then, on either system:
 
 ```
 cargo build --release
 cargo test --workspace
 ```
 
-The programs land in `target/release`. Each is a single file for 64-bit
-Windows 10 or 11.
+The programs land in `target/release`. Each is a single file, for 64-bit
+Windows 10 or 11, or for a Linux desktop that plays its sound through PipeWire.
 
 <details>
 <summary>Windows on ARM, and other build notes</summary>
@@ -156,7 +167,7 @@ project, or set `CARGO_TARGET_DIR` to a short folder.
 | Folder | What it holds |
 | --- | --- |
 | `crates/ktv-dsp` | The effects. No operating system code. |
-| `crates/ktv-audio` | Live audio. `wasapi.rs` is the only Windows-specific file. |
+| `crates/ktv-audio` | Live audio: `wasapi.rs` for Windows and `pipewire.rs` for Linux. |
 | `crates/ktv-app` | The control window. |
 | `crates/ktv-cli` | A command-line tool: `devices`, `presets`, `render`, `live` and `bench`. |
 
@@ -170,9 +181,11 @@ machines.
   KTV corrects for their clocks drifting apart, but that has only been simulated.
 - **ARM is new.** Its tests pass on a real ARM machine, but nobody has sung through
   it on an ARM PC yet.
-- **Linux can't sing yet.** It builds there and passes its tests, but it still
-  needs a live audio backend beside `wasapi.rs`, with the same two functions,
-  `devices` and `run`.
+- **Linux is new.** It has run on real mics and speakers with the sound muted, but
+  nobody has sung through it on Linux yet.
+- **Linux needs PipeWire** for the sound. Most desktops already have it.
+- **Crackles on Linux?** Start it with `PIPEWIRE_LATENCY=512/48000 ktv`. A larger
+  number is steadier, and a smaller one is quicker.
 
 ## License
 
