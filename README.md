@@ -184,7 +184,8 @@ machines.
   it on an ARM PC yet.
 - **Linux is new.** It has run on real mics and speakers with the sound muted, but
   nobody has sung through it on Linux yet. The download needs Ubuntu 24.04, Debian 13,
-  Fedora 40 or anything newer. On an older system, [build it](#build-it).
+  Fedora 40 or anything newer. On an older system with PipeWire 0.3.50 or later,
+  [build it](#build-it).
 - **Linux needs two services** that most desktops already have: PipeWire for the
   sound, and `xdg-desktop-portal` for the **Save** and **Load** dialogs.
 - **Crackles on Linux?** Start it with `PIPEWIRE_LATENCY=512/48000 ktv`. A larger
