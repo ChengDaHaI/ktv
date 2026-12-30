@@ -147,12 +147,46 @@ mod dialog {
 
 #[cfg(not(windows))]
 mod dialog {
+    use ashpd::desktop::ResponseError;
+    use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
+    use std::path::PathBuf;
+
+    /// The desktop places the dialog itself.
     pub fn owner(_: &eframe::Frame) -> isize {
         0
     }
 
-    pub fn pick(_: Option<&str>, _: isize) -> Result<Option<std::path::PathBuf>, String> {
-        Err("Saving and loading sounds only works on Windows so far.".into())
+    /// Asks where to save if there is a name to suggest, and what to open if not.
+    /// `None` means the user changed their mind.
+    pub fn pick(name: Option<&str>, _: isize) -> Result<Option<PathBuf>, String> {
+        let filters = [FileFilter::new("KTV sounds (*.ktv)").glob("*.ktv"), FileFilter::new("All files").glob("*")];
+        let answer = ashpd::zbus::block_on(async {
+            let request = if let Some(name) = name {
+                let name = format!("{name}.ktv");
+                let request = SelectedFiles::save_file().title("Save this sound").current_name(name.as_str());
+                request.filters(filters).send().await?
+            } else {
+                SelectedFiles::open_file().title("Load a sound").filters(filters).send().await?
+            };
+            request.response()
+        });
+        let files = match answer {
+            Ok(files) => files,
+            Err(ashpd::Error::Response(ResponseError::Cancelled)) => return Ok(None),
+            Err(e) => {
+                return Err(format!("The desktop could not ask for a file. Is xdg-desktop-portal installed? ({e})"));
+            }
+        };
+        let path = files.uris().first().and_then(|uri| url::Url::parse(uri.as_str()).ok()?.to_file_path().ok());
+        let path = path.ok_or("The desktop did not say which file.")?;
+        Ok(Some(if name.is_some() { with_ending(path) } else { path }))
+    }
+
+    /// Adds the ending if the user left it out. Not if that would replace another file,
+    /// because the dialog has not asked about that one.
+    pub fn with_ending(path: PathBuf) -> PathBuf {
+        let full = path.with_extension("ktv");
+        if path.extension().is_none() && !full.exists() { full } else { path }
     }
 }
 
@@ -201,6 +235,19 @@ mod tests {
         let params = SoundFile::read(&path).unwrap().params;
         assert_eq!((params.setup.master_db, params.sound.echo_repeat, params.sound.reverb_time_s), (12.0, 0.85, 0.3));
         assert!(params.setup.key.unwrap() < 12);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_missing_ending_is_added_unless_that_replaces_a_file() {
+        let folder = folder("ending");
+        let path = |name| folder.join(name);
+        assert_eq!(dialog::with_ending(path("Friday")), path("Friday.ktv"));
+        assert_eq!(dialog::with_ending(path("Friday.ktv")), path("Friday.ktv"));
+        assert_eq!(dialog::with_ending(path("Friday.txt")), path("Friday.txt"));
+        std::fs::write(path("Friday.ktv"), "").unwrap();
+        assert_eq!(dialog::with_ending(path("Friday")), path("Friday"));
         std::fs::remove_dir_all(folder).unwrap();
     }
 }

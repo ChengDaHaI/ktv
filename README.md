@@ -183,7 +183,8 @@ machines.
   it on an ARM PC yet.
 - **Linux is new.** It has run on real mics and speakers with the sound muted, but
   nobody has sung through it on Linux yet.
-- **Linux needs PipeWire** for the sound. Most desktops already have it.
+- **Linux needs two services** that most desktops already have: PipeWire for the
+  sound, and `xdg-desktop-portal` for the **Save** and **Load** dialogs.
 - **Crackles on Linux?** Start it with `PIPEWIRE_LATENCY=512/48000 ktv`. A larger
   number is steadier, and a smaller one is quicker.
 
